@@ -250,7 +250,7 @@ func TestRelativeTempDirPreservesHomeRevocation(t *testing.T) {
 	}
 }
 
-func TestGlobalDiscoveryFailureDiscardsSystemTrust(t *testing.T) {
+func TestGlobalConfigDiscovery(t *testing.T) {
 	baseEnv := func(t *testing.T, systemCfg string) []string {
 		t.Helper()
 		env := slices.DeleteFunc(safeDirectoryTestEnv(t, ""), func(entry string) bool {
@@ -267,7 +267,7 @@ func TestGlobalDiscoveryFailureDiscardsSystemTrust(t *testing.T) {
 		return append(env, "GIT_CONFIG_SYSTEM="+systemCfg)
 	}
 
-	t.Run("git var failure discards system trust", func(t *testing.T) {
+	t.Run("git var exit codes", func(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			t.Skip("requires POSIX wrapper script")
 		}
@@ -286,11 +286,25 @@ func TestGlobalDiscoveryFailureDiscardsSystemTrust(t *testing.T) {
 
 		binDir := t.TempDir()
 		wrapper := filepath.Join(binDir, "git")
-		script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"var\" ] && [ \"$2\" = \"GIT_CONFIG_GLOBAL\" ]; then\n  echo 'fatal: simulated discovery failure' >&2\n  exit 128\nfi\nif [ \"$1\" = \"status\" ]; then\n  echo 'fatal: detected dubious ownership in repository' >&2\n  exit 128\nfi\nexec %q \"$@\"\n", realGit)
+		script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"var\" ] && [ \"$2\" = \"GIT_CONFIG_GLOBAL\" ]; then\n  echo 'fatal: simulated discovery failure' >&2\n  exit \"$PROBE_EXIT\"\nfi\nif [ \"$1\" = \"status\" ]; then\n  echo 'fatal: detected dubious ownership in repository' >&2\n  exit 128\nfi\nexec %q \"$@\"\n", realGit)
 		require.NoError(t, os.WriteFile(wrapper, []byte(script), 0o700))
 		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 		env := append(baseEnv(t, systemCfg), "HOME="+home, "XDG_CONFIG_HOME="+xdg)
+		t.Run("unknown variable uses both global files", func(t *testing.T) {
+			runner := New()
+			runner.Env = append(slices.Clone(env), "PROBE_EXIT=129")
+			want := []string{"/system", "", "/home"}
+			for range 2 {
+				cmd := runner.Command(t.Context(), dir, "status")
+				assert.Equal(t, want, gitConfigValues(strings.Join(cmd.Env, "\n"), "safe.directory"))
+			}
+			dirs, readErr := readSafeDirectoriesWithError(t.Context(), runner.Env, dir)
+			require.NoError(t, readErr)
+			assert.Equal(t, want, dirs)
+		})
+
+		env = append(env, "PROBE_EXIT=128")
 		runner := New()
 		runner.Env = slices.Clone(env)
 		assert.Empty(t, gitConfigValues(strings.Join(runner.Command(t.Context(), dir, "status").Env, "\n"), "safe.directory"))
@@ -305,6 +319,19 @@ func TestGlobalDiscoveryFailureDiscardsSystemTrust(t *testing.T) {
 		assert.Contains(t, msg, "simulated discovery failure")
 		assert.Less(t, strings.Index(msg, "dubious ownership"), strings.Index(msg, "simulated discovery failure"),
 			"requested command stderr must precede the safe.directory discovery error")
+	})
+
+	t.Run("Windows home without git var", func(t *testing.T) {
+		if runtime.GOOS != "windows" {
+			t.Skip("requires Git for Windows HOME selection")
+		}
+		dir := t.TempDir()
+		env, share, _ := trustHomeShare(t, baseEnv(t, filepath.Join(dir, "system")))
+		// A parent component forces environment discovery even on newer Git.
+		env = append(env, "XDG_CONFIG_HOME="+appendRawPath(share, "..", "xdg"))
+		assert.Equal(t, []string{"/share"}, readSafeDirectories(t.Context(), env, dir))
+		require.NoError(t, os.Rename(share, share+"-offline"))
+		assert.Equal(t, []string{"/profile"}, readSafeDirectories(t.Context(), env, dir))
 	})
 
 	t.Run("malformed GIT_CONFIG_GLOBAL discards system trust and surfaces error", func(t *testing.T) {

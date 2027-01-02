@@ -332,15 +332,19 @@ func nextSafeDirectoryScopes(
 // discoveredWindowsHome reports whether Git chose the home directory that
 // Git for Windows selects from HOMEDRIVE/HOMEPATH or USERPROFILE.
 func discoveredWindowsHome(env []string, homeAvailable bool, paths []string) bool {
-	home, _ := envValue(env, "USERPROFILE")
+	expected := filepath.Join(windowsHome(env, homeAvailable), ".gitconfig")
+	return filepath.IsAbs(expected) && len(paths) == 2 &&
+		filepath.ToSlash(filepath.Clean(paths[1])) == filepath.ToSlash(filepath.Clean(expected))
+}
+
+func windowsHome(env []string, homeAvailable bool) string {
 	if homeAvailable {
 		drive, _ := envValue(env, "HOMEDRIVE")
 		path, _ := envValue(env, "HOMEPATH")
-		home = drive + path
+		return drive + path
 	}
-	expected := filepath.Join(home, ".gitconfig")
-	return filepath.IsAbs(expected) && len(paths) == 2 &&
-		filepath.ToSlash(filepath.Clean(paths[1])) == filepath.ToSlash(filepath.Clean(expected))
+	home, _ := envValue(env, "USERPROFILE")
+	return home
 }
 
 // readCachedScope returns the scope's next cache state and its entries. It
@@ -424,26 +428,36 @@ func globalPathsDiscoverableWithGit(env []string) bool {
 func discoverGlobalConfigPaths(ctx context.Context, env []string, dir string) ([]string, error) {
 	if globalPathsDiscoverableWithGit(env) {
 		out, err := safeDirectoryOutput(ctx, env, dir, "var", "GIT_CONFIG_GLOBAL")
-		if err != nil {
-			if IsExitCode(err, 1) {
-				// Git exits 1 when no global config paths exist (for example,
-				// neither HOME nor XDG_CONFIG_HOME is set).
-				return nil, nil
-			}
+		switch {
+		case err == nil:
+			return strings.FieldsFunc(string(out), isLineBreak), nil
+		case IsExitCode(err, 1):
+			return nil, nil // No global config paths.
+		case IsExitCode(err, 129):
+			// Git doesn't recognize the variable. Use the environment paths below.
+		default:
 			return nil, fmt.Errorf("%w: %w", errGlobalReadFailed, err)
 		}
-		return strings.FieldsFunc(string(out), isLineBreak), nil
 	}
 	home, hasHome := envValue(env, "HOME")
+	if runtime.GOOS == "windows" && !hasHome {
+		var available bool
+		if !evaluateFilesystem(ctx, func(checkCtx context.Context) {
+			available, _ = windowsHomeAvailable(checkCtx, env)
+		}) {
+			return nil, errFilesystemAbandoned
+		}
+		home = windowsHome(env, available)
+	}
 	xdg, hasXDG := envValue(env, "XDG_CONFIG_HOME")
 	var paths []string
 	// Preserve raw path components (such as symlink/..) without filepath.Clean.
 	if hasXDG && xdg != "" {
 		paths = append(paths, appendRawPath(xdg, "git", "config"))
-	} else if hasHome && home != "" {
+	} else if home != "" {
 		paths = append(paths, appendRawPath(home, ".config", "git", "config"))
 	}
-	if hasHome && home != "" {
+	if home != "" {
 		paths = append(paths, appendRawPath(home, ".gitconfig"))
 	}
 	return paths, nil
