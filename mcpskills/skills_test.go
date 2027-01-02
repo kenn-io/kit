@@ -52,8 +52,9 @@ func TestCatalog(t *testing.T) {
 		assert.Equal(t, "- workflow: Workflow. Start here\n- search: Search. Find things\n", result.Content[0].(*mcp.TextContent).Text)
 	}
 	result := call(t, catalog, `{"na\u006de":"work\u0066low"}`)
+	require.Len(t, result.Content, 1)
 	assert.Equal(t, config.Guides[0].Markdown, result.Content[0].(*mcp.TextContent).Text)
-	assert.Equal(t, []mcpskills.Entry{config.Guides[0].Entry}, metadata(t, result).Skills)
+	assert.Nil(t, result.StructuredContent)
 	assert.False(t, result.IsError)
 }
 
@@ -143,11 +144,7 @@ func TestSnapshot(t *testing.T) {
 	tool.InputSchema.(map[string]any)["type"] = "changed"
 	*tool.Annotations.OpenWorldHint = true
 	tool.InputSchema.(map[string]any)["properties"].(map[string]any)["name"].(map[string]any)["pattern"] = "changed"
-	tool.OutputSchema.(map[string]any)["required"].([]string)[0] = "changed"
-	items := tool.OutputSchema.(map[string]any)["properties"].(map[string]any)["skills"].(map[string]any)["items"].(map[string]any)
-	items["required"].([]string)[0] = "changed"
-	items["properties"].(map[string]any)["name"].(map[string]any)["type"] = "changed"
-	named.StructuredContent.(mcpskills.Output).Skills[0].Summary = "changed"
+	named.Content[0].(*mcp.TextContent).Text = "changed"
 	result := call(t, catalog, `{}`)
 	result.StructuredContent.(mcpskills.Output).Skills[0].Name = "changed"
 	result.StructuredContent.(mcpskills.Output).Skills[0].Title = "changed"
@@ -158,12 +155,13 @@ func TestSnapshot(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, originalJSON, retainedJSON)
 	assert.Equal(t, originalJSON, freshJSON)
-	assert.Equal(t, fixture().Guides[0].Markdown, named.Content[0].(*mcp.TextContent).Text)
 	fresh := call(t, catalog, `{"name":"workflow"}`)
+	require.Len(t, fresh.Content, 1)
 	assert.Equal(t, fixture().Guides[0].Markdown, fresh.Content[0].(*mcp.TextContent).Text)
-	assert.Equal(t, fixture().Guides[0].Entry, fresh.StructuredContent.(mcpskills.Output).Skills[0])
+	assert.Nil(t, fresh.StructuredContent)
 	assert.Equal(t, fixture().Guides[0].Entry, metadata(t, call(t, catalog, `{}`)).Skills[0])
 	assert.Equal(t, "alpha_skills", catalog.Tool().Name)
 	assert.True(t, catalog.Tool().Annotations.ReadOnlyHint)
 	assert.Equal(t, "object", catalog.Tool().InputSchema.(map[string]any)["type"])
+	assert.Nil(t, catalog.Tool().OutputSchema)
 }

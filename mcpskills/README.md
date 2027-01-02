@@ -29,10 +29,15 @@ startup, then append accurate command-to-tool mappings and MCP differences in
 the application. Kit does not interpret those mappings or templates.
 
 Call `example_skills {}` to list `{name, title, summary}` entries in authored
-order. Call `example_skills {"name":"workflow"}` to retrieve exact Markdown as
-text content. Both calls return a structured object with a `skills` array;
-retrieval contains one entry. The structured result never repeats the Markdown.
-`Output` provides a type for consumers decoding that metadata.
+order; listing returns both text content and a structured `Output` object with
+a `skills` array. Call `example_skills {"name":"workflow"}` to retrieve exact
+Markdown as text content with no `structuredContent`, so clients that show
+`structuredContent` in place of `content` still show the guide body. Because
+guide reads return plain text, `Tool()` leaves `OutputSchema` nil.
+
+When upgrading from an earlier release, update any tool wrapper that requires
+`Tool().OutputSchema` to be a non-nil JSON object schema, and any caller or
+test that expects `StructuredContent` on named guide reads.
 
 `ToolName` must match `^[a-zA-Z0-9_-]{1,64}$`. Some clients prefix the name
 and apply the same 64-character limit to the result: Antigravity calls
@@ -50,7 +55,8 @@ UTF-8. Accepted titles, summaries and Markdown retain their exact bytes.
 
 Applications with central tool catalogs can use `catalog.Tool()` and
 `catalog.Handler` independently with the SDK's `server.AddTool`. The raw handler
-validates its own input and supplies both text and structured content. Each call
+validates its own input, returns text and structured content for listing, and
+returns text content alone for named guide reads. Each call
 and tool definition owns its mutable result; callers can adapt a returned schema
 or tool annotation without changing the catalog.
 

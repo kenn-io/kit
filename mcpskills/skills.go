@@ -37,8 +37,7 @@ type Config struct {
 	Guides   []Guide
 }
 
-// Output is the structured metadata returned by both catalog and guide calls.
-// A named call contains one entry; the Markdown is returned as text content.
+// Output is the structured metadata returned by catalog listing calls.
 type Output struct {
 	Skills []Entry `json:"skills"`
 }
@@ -101,8 +100,10 @@ func (c *Catalog) Instructions() string {
 	return fmt.Sprintf("Call %s {} to list this server's bundled how-to guides; call %s {\"name\":\"<guide-name>\"} to read a guide as Markdown. Guides are read-only and do not execute actions.", c.toolName, c.toolName)
 }
 
-// Tool returns an independent tool definition, including its schemas and hints.
-// Use it with Handler when the application owns a central tool catalog.
+// Tool returns an independent tool definition, including its input schema and
+// hints. Use it with Handler when the application owns a central tool catalog.
+// It omits OutputSchema because named guide reads return only Markdown text
+// content, without structuredContent.
 func (c *Catalog) Tool() *mcp.Tool {
 	closedWorld := false
 	return &mcp.Tool{
@@ -112,15 +113,6 @@ func (c *Catalog) Tool() *mcp.Tool {
 		InputSchema: map[string]any{
 			"type": "object", "additionalProperties": false,
 			"properties": map[string]any{"name": map[string]any{"type": "string", "minLength": 1, "pattern": guideName.String()}},
-		},
-		OutputSchema: map[string]any{
-			"type": "object", "additionalProperties": false, "required": []string{"skills"},
-			"properties": map[string]any{"skills": map[string]any{
-				"type": "array", "items": map[string]any{
-					"type": "object", "additionalProperties": false, "required": []string{"name", "title", "summary"},
-					"properties": map[string]any{"name": map[string]any{"type": "string"}, "title": map[string]any{"type": "string"}, "summary": map[string]any{"type": "string"}},
-				},
-			}},
 		},
 	}
 }
@@ -134,12 +126,13 @@ func (c *Catalog) Register(server *mcp.Server) {
 	server.AddTool(c.Tool(), c.Handler)
 }
 
-// Handler lists metadata when arguments are absent or {}, or returns the exact
-// named Markdown with one metadata entry. All mutable results belong to the
-// caller. Present names must be nonempty exact identifiers; null and unknown
-// keys fail. Invalid arguments and unknown names return a result with IsError
-// set, so the client model can read the message and correct its call. A nil
-// request or missing params is a caller bug and returns JSON-RPC invalid-params.
+// Handler lists metadata as text and structured content when arguments are
+// absent or {}, or returns the exact named Markdown as text content with no
+// structured content. All mutable results belong to the caller. Present names
+// must be nonempty exact identifiers; null and unknown keys fail. Invalid
+// arguments and unknown names return a result with IsError set, so the client
+// model can read the message and correct its call. A nil request or missing
+// params is a caller bug and returns JSON-RPC invalid-params.
 func (c *Catalog) Handler(_ context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	if request == nil || request.Params == nil {
 		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing call parameters"}
@@ -157,7 +150,12 @@ func (c *Catalog) respond(arguments json.RawMessage) *mcp.CallToolResult {
 	if name != "" {
 		for _, guide := range c.guides {
 			if guide.Name == name {
-				return result(guide.Markdown, []Entry{guide.Entry})
+				// Return only text content for named guide reads. Clients such as
+				// Claude Code display structuredContent instead of text content when
+				// both are present, which would hide the guide body behind metadata.
+				return &mcp.CallToolResult{
+					Content: []mcp.Content{&mcp.TextContent{Text: guide.Markdown}},
+				}
 			}
 		}
 		return c.toolError("unknown guide")
@@ -166,13 +164,9 @@ func (c *Catalog) respond(arguments json.RawMessage) *mcp.CallToolResult {
 	for _, guide := range c.guides {
 		fmt.Fprintf(&text, "- %s: %s. %s\n", guide.Name, guide.Title, guide.Summary)
 	}
-	return result(text.String(), c.Entries())
-}
-
-func result(text string, entries []Entry) *mcp.CallToolResult {
 	return &mcp.CallToolResult{
-		Content:           []mcp.Content{&mcp.TextContent{Text: text}},
-		StructuredContent: Output{Skills: entries},
+		Content:           []mcp.Content{&mcp.TextContent{Text: text.String()}},
+		StructuredContent: Output{Skills: c.Entries()},
 	}
 }
 
