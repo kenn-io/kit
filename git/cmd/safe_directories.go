@@ -195,19 +195,27 @@ func (c *safeDirectoryCache) readWithError(ctx context.Context, env []string, di
 	if previous == nil {
 		values, err = readSafeDirectoriesWithError(ctx, env, dir)
 	} else {
-		next.scopes, values, ok = reuseSafeDirectoryScopes(ctx, env, dir, observed, previous)
-		if !ok {
+		var reused bool
+		next.scopes, values, err, reused = reuseSafeDirectoryScopes(ctx, env, dir, observed, previous)
+		if !reused {
 			return readSafeDirectoriesWithError(ctx, env, dir)
 		}
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if err != nil {
-		return nil, err
-	}
 	if !observed.homeUnchanged(ctx, env) {
 		return readSafeDirectoriesWithError(ctx, env, dir)
+	}
+	if err != nil {
+		if next.scopes != nil {
+			c.mu.Lock()
+			if c.current == previous && ctx.Err() == nil {
+				c.current = next
+			}
+			c.mu.Unlock()
+		}
+		return nil, err
 	}
 	c.mu.Lock()
 	if c.current == previous && ctx.Err() == nil {
@@ -218,31 +226,36 @@ func (c *safeDirectoryCache) readWithError(ctx context.Context, env []string, di
 }
 
 // reuseSafeDirectoryScopes reads every scope through the previous snapshot. It
-// returns false when the snapshot does not apply or a check was abandoned.
+// returns reused=false when the snapshot does not apply or a check was
+// abandoned.
 func reuseSafeDirectoryScopes(
 	ctx context.Context,
 	env []string,
 	dir string,
 	observed trustObservation,
 	previous *safeDirectorySnapshot,
-) (map[string]safeDirectoryScope, []string, bool) {
+) (map[string]safeDirectoryScope, []string, error, bool) {
 	if observed.identity != previous.identity || !observed.sameExecutable {
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 	scopes, ok := nextSafeDirectoryScopes(ctx, env, dir, observed, previous)
 	if !ok {
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 	var values []string
 	for _, scope := range safeDirectoryScopes(env) {
 		var entries []string
-		scopes[scope], entries, ok = readCachedScope(ctx, env, dir, scope, scopes[scope])
+		var scopeErr error
+		scopes[scope], entries, scopeErr, ok = readCachedScope(ctx, env, dir, scope, scopes[scope])
 		if !ok {
-			return nil, nil, false
+			return nil, nil, nil, false
+		}
+		if scopeErr != nil {
+			return scopes, nil, scopeErr, true
 		}
 		values = append(values, entries...)
 	}
-	return scopes, values, true
+	return scopes, values, nil, true
 }
 
 // observeTrust identifies the Git executable, environment, and Windows home
@@ -334,27 +347,30 @@ func discoveredWindowsHome(env []string, homeAvailable bool, paths []string) boo
 // returns false when the filesystem check was abandoned.
 func readCachedScope(
 	ctx context.Context, env []string, dir, scope string, previous safeDirectoryScope,
-) (safeDirectoryScope, []string, bool) {
+) (safeDirectoryScope, []string, error, bool) {
 	if !previous.readWithGit {
 		var cached safeDirectoryScope
 		var err error
 		if !evaluateFilesystem(ctx, func(checkCtx context.Context) {
 			cached, err = readSafeDirectorySnapshot(checkCtx, env, dir, scope, previous)
 		}) {
-			return safeDirectoryScope{}, nil, false
+			return safeDirectoryScope{}, nil, nil, false
 		}
 		if err == nil && !cached.readWithGit {
-			return cached, cached.values, true
+			return cached, cached.values, nil, true
 		}
 	}
 	entries, includes, err := readSafeDirectoryScope(ctx, env, dir, scope, previous.paths)
-	if errors.Is(err, errFilesystemAbandoned) || errors.Is(err, errGlobalReadFailed) {
-		return safeDirectoryScope{}, nil, false
+	if errors.Is(err, errFilesystemAbandoned) {
+		return safeDirectoryScope{}, nil, nil, false
+	}
+	if errors.Is(err, errGlobalReadFailed) {
+		return safeDirectoryScope{paths: previous.paths, readWithGit: true}, nil, err, true
 	}
 	if err != nil && !IsExitCode(err, 1) {
-		return safeDirectoryScope{paths: previous.paths, readWithGit: true}, nil, true
+		return safeDirectoryScope{paths: previous.paths, readWithGit: true}, nil, nil, true
 	}
-	return safeDirectoryScope{paths: previous.paths, readWithGit: includes}, entries, true
+	return safeDirectoryScope{paths: previous.paths, readWithGit: includes}, entries, nil, true
 }
 
 var (
@@ -387,6 +403,9 @@ func readSafeDirectoryScope(
 	}
 	out, err := safeDirectoryOutput(ctx, env, dir,
 		"config", "--"+scope, "--includes", "-z", "--get-regexp", safeDirectoryKeys)
+	if scope == "global" && !hasGitConfig && err != nil && !IsExitCode(err, 1) {
+		return nil, false, fmt.Errorf("%w: %w", errGlobalReadFailed, err)
+	}
 	entries, includes := decodeSafeDirectoryOutput(out)
 	return entries, includes, err
 }

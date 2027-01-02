@@ -203,14 +203,16 @@ func (r Runner) Run(ctx context.Context, dir string, stdin io.Reader, args ...st
 		err = errors.Join(err, ErrStderrLimitExceeded)
 	}
 	if err != nil {
+		var attachedTrustErr error
 		if trustErr != nil && ctx.Err() == nil && !errors.Is(err, exec.ErrNotFound) {
-			err = errors.Join(err, trustErr)
+			attachedTrustErr = trustErr
 		}
 		return stdout.buffer.Bytes(), stderr.buffer.Bytes(), &GitError{
 			Dir:          dir,
 			Args:         append([]string(nil), args...),
 			Stderr:       strings.TrimSpace(stderr.buffer.String()),
 			Err:          err,
+			trustErr:     attachedTrustErr,
 			processState: cmd.ProcessState,
 		}
 	}
@@ -669,6 +671,7 @@ type GitError struct {
 	// Err is the underlying execution or output-capture error.
 	Err error
 
+	trustErr     error
 	processState *os.ProcessState
 }
 
@@ -680,18 +683,25 @@ func (e *GitError) Error() string {
 			stderr = strings.ReplaceAll(stderr, arg, args[i])
 		}
 	}
-	if e.Stderr == "" {
-		return fmt.Sprintf("git %s: %v", strings.Join(args, " "), e.Err)
+	base := fmt.Sprintf("git %s: %v", strings.Join(args, " "), e.Err)
+	if e.Stderr != "" {
+		if errors.Is(e.Err, ErrStderrLimitExceeded) {
+			stderr = redact.CutText(stderr)
+		} else {
+			stderr = redact.Text(stderr)
+		}
+		base = fmt.Sprintf("%s: %s", base, stderr)
 	}
-	if errors.Is(e.Err, ErrStderrLimitExceeded) {
-		stderr = redact.CutText(stderr)
-	} else {
-		stderr = redact.Text(stderr)
+	if e.trustErr != nil {
+		return fmt.Sprintf("%s (safe.directory forwarding failed: %v)", base, e.trustErr)
 	}
-	return fmt.Sprintf("git %s: %v: %s", strings.Join(args, " "), e.Err, stderr)
+	return base
 }
 
 func (e *GitError) Unwrap() error {
+	if e.trustErr != nil {
+		return errors.Join(e.Err, e.trustErr)
+	}
 	return e.Err
 }
 

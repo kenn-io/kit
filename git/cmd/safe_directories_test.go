@@ -300,8 +300,50 @@ func TestGlobalDiscoveryFailureDiscardsSystemTrust(t *testing.T) {
 		require.Error(t, runErr)
 		assert.True(t, IsExitCode(runErr, 128))
 		require.ErrorIs(t, runErr, errGlobalReadFailed)
-		assert.Contains(t, runErr.Error(), "simulated discovery failure")
-		assert.Contains(t, runErr.Error(), "dubious ownership")
+		msg := runErr.Error()
+		assert.Contains(t, msg, "dubious ownership")
+		assert.Contains(t, msg, "simulated discovery failure")
+		assert.Less(t, strings.Index(msg, "dubious ownership"), strings.Index(msg, "simulated discovery failure"),
+			"requested command stderr must precede the safe.directory discovery error")
+	})
+
+	t.Run("malformed GIT_CONFIG_GLOBAL discards system trust and surfaces error", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("requires POSIX wrapper script")
+		}
+		realGit, err := exec.LookPath("git")
+		require.NoError(t, err)
+
+		dir := t.TempDir()
+		systemCfg := filepath.Join(dir, "system")
+		badGlobal := filepath.Join(dir, "bad-global")
+		require.NoError(t, os.WriteFile(systemCfg, []byte("[safe]\n directory = /system\n"), 0o600))
+		require.NoError(t, os.WriteFile(badGlobal, []byte("[broken\n"), 0o600))
+
+		binDir := t.TempDir()
+		wrapper := filepath.Join(binDir, "git")
+		script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"status\" ]; then\n  echo 'fatal: detected dubious ownership in repository' >&2\n  exit 128\nfi\nexec %q \"$@\"\n", realGit)
+		require.NoError(t, os.WriteFile(wrapper, []byte(script), 0o700))
+		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		env := append(baseEnv(t, systemCfg), "GIT_CONFIG_GLOBAL="+badGlobal)
+		dirs, readErr := readSafeDirectoriesWithError(t.Context(), env, dir)
+		assert.Empty(t, dirs)
+		require.ErrorIs(t, readErr, errGlobalReadFailed)
+
+		runner := New()
+		runner.Env = slices.Clone(env)
+		for range 2 {
+			assert.Empty(t, gitConfigValues(strings.Join(runner.Command(t.Context(), dir, "status").Env, "\n"), "safe.directory"))
+			_, _, runErr := runner.Run(t.Context(), dir, nil, "status")
+			require.Error(t, runErr)
+			assert.True(t, IsExitCode(runErr, 128))
+			require.ErrorIs(t, runErr, errGlobalReadFailed)
+			msg := runErr.Error()
+			assert.Contains(t, msg, "dubious ownership")
+			assert.Contains(t, msg, "bad config line")
+			assert.Less(t, strings.Index(msg, "dubious ownership"), strings.Index(msg, "bad config line"))
+		}
 	})
 
 	t.Run("disappearing wrapper exit 1 discards system trust and surfaces error", func(t *testing.T) {
