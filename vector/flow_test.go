@@ -1330,7 +1330,9 @@ func TestFillIsolatesInvalidVectors(t *testing.T) {
 		api, ok := errors.AsType[*embedclient.APIError](err)
 		return ok && api.InputRejected()
 	}
-	stats, err := vector.Fill(t.Context(), store, 7, client.EncodeFunc(embedconfig.RoleDocument),
+	stats, err := vector.Fill(t.Context(), store, 7, func(ctx context.Context, texts []string) ([][]float32, error) {
+		return client.EmbedTexts(ctx, embedconfig.RoleDocument, texts)
+	},
 		vector.WithFillBatchErrorIsolation[int64](rejected),
 		vector.WithFillEncodeError[int64](func(_ int64, err error) bool { return rejected(err) }))
 	require.NoError(t, err)

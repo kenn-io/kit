@@ -231,8 +231,8 @@ func (c *Client) postBatch(ctx context.Context, inputs []encoded) ([][]float32, 
 		return c.post(ctx, inputs)
 	}
 	vectors, err := retryCall(ctx, c.retry, len(inputs) > 1, send)
-	if ctx.Err() == nil && errors.Is(err, ErrInvalidVector) && inputs[0].input.MediaType == "" {
-		if probeErr := c.checkModel(ctx, inputs[0].role, err); probeErr != nil {
+	if ctx.Err() == nil && errors.Is(err, ErrInvalidVector) && inputs[0].check != nil {
+		if probeErr := c.checkModel(ctx, inputs[0].check, err); probeErr != nil {
 			return nil, probeErr
 		}
 		vectors, err = retryCall(ctx, c.retry, len(inputs) > 1, send)
@@ -263,22 +263,15 @@ func (c *Client) postBatch(ctx context.Context, inputs []encoded) ([][]float32, 
 
 // A rejected probe says nothing about the caller's input. Keep the original
 // failure so callers do not skip a document when the model itself is broken.
-func (c *Client) checkModel(ctx context.Context, role embedconfig.Role, cause error) error {
+func (c *Client) checkModel(ctx context.Context, check []encoded, cause error) error {
 	_, err := retryCall(ctx, c.retry, false, func() ([][]float32, error) {
-		return c.post(ctx, []encoded{c.probeInput(role)})
+		return c.post(ctx, check)
 	})
 	api, ok := errors.AsType[*APIError](err)
 	if errors.Is(err, ErrInvalidVector) || (ok && api.InputRejected()) {
 		return errors.Join(cause, ctx.Err())
 	}
 	return publicError(err)
-}
-
-// probeInput is a fixed sentence with role's affixes, so the probe has the
-// shape of a real input. prepare rejects other roles, so Format cannot fail.
-func (c *Client) probeInput(role embedconfig.Role) encoded {
-	text, _ := embedmodel.Format(role, "The quick brown fox jumps over the lazy dog.", c.roles)
-	return encoded{role: role, text: text}
 }
 
 // splitBatch posts inputs[:middle] and then inputs[middle:], each through
@@ -302,7 +295,19 @@ func (c *Client) EmbedTexts(ctx context.Context, role embedconfig.Role, texts []
 	for i, text := range texts {
 		inputs[i] = embedmodel.Content{Role: role, Text: text}
 	}
-	return c.Embed(ctx, inputs)
+	prepared, err := c.prepare(inputs, true)
+	if err != nil || len(prepared) == 0 {
+		return nil, err
+	}
+	// The caller applies a named formatter, so Kit cannot format the sentence.
+	if c.roles.DocumentFormatter == "" && c.roles.QueryFormatter == "" {
+		text, _ := embedmodel.Format(role, "The quick brown fox jumps over the lazy dog.", c.roles)
+		check := []encoded{{role: role, text: text}}
+		for i := range prepared {
+			prepared[i].check = check
+		}
+	}
+	return c.embedPrepared(ctx, prepared)
 }
 
 // EncodeFunc adapts one role to vector.EncodeFunc.
@@ -352,6 +357,9 @@ type encoded struct {
 	role  embedconfig.Role
 	text  string
 	input Input
+	// check is an ordinary sentence with the same role and formatting. Without
+	// it, an invalid vector is never blamed on the input.
+	check []encoded
 }
 
 func (c *Client) prepare(inputs []embedmodel.Content, format bool) ([]encoded, error) {

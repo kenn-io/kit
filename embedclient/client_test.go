@@ -406,9 +406,11 @@ func TestEmbedRejectsOversizedResponse(t *testing.T) {
 }
 
 func TestEmbedReportsABadVectorAtTheCallerIndex(t *testing.T) {
+	requests := 0
 	client := newClient(t, unitModel(), embedconfig.Roles{}, embedconfig.Batch{Items: 2}, func(w http.ResponseWriter, r *http.Request) {
 		body := readBody(t, r)
-		if body["input"].([]any)[0] == "gamma" {
+		requests++
+		if requests == 2 {
 			_, _ = io.WriteString(w, `{"data":[{"embedding":[null,1]}]}`)
 			return
 		}

@@ -307,7 +307,7 @@ func TestInvalidVectorRetry(t *testing.T) {
 				w.WriteHeader(reply.status)
 				_, _ = io.WriteString(w, reply.body)
 			})
-			_, err := client.Embed(t.Context(), oneText())
+			_, err := client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"alpha"})
 			assert.Equal(t, tc.calls, calls.Load())
 			var api *embedclient.APIError
 			require.ErrorAs(t, err, &api)
@@ -335,7 +335,7 @@ func TestInvalidVectorProbeUsesDocumentAffixes(t *testing.T) {
 		}
 		_, _ = io.WriteString(w, `{"data":[{"embedding":[1,0]}]}`)
 	})
-	_, err := client.Embed(t.Context(), oneText())
+	_, err := client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"alpha"})
 	require.ErrorIs(t, err, embedclient.ErrInvalidVector)
 	if api, ok := errors.AsType[*embedclient.APIError](err); ok {
 		assert.False(t, api.InputRejected())
@@ -361,10 +361,15 @@ func TestInvalidVectorProbeRetryCancellation(t *testing.T) {
 			})},
 		})
 		require.NoError(t, err)
-		_, err = client.Embed(ctx, oneText())
+		_, err = client.EmbedTexts(ctx, embedconfig.RoleDocument, []string{"alpha"})
 		assert.Equal(t, 2, calls)
 		require.ErrorIs(t, err, context.Canceled)
 		assert.ErrorIs(t, err, embedclient.ErrInvalidVector)
+		var vectorErr *embedclient.VectorError
+		require.ErrorAs(t, err, &vectorErr)
+		assert.Equal(t, 0, vectorErr.Index)
+		var api *embedclient.APIError
+		assert.NotErrorAs(t, err, &api)
 	})
 }
 
@@ -391,7 +396,7 @@ func TestInvalidVectorRetryCancellation(t *testing.T) {
 				})},
 			})
 			require.NoError(t, err)
-			_, err = client.Embed(ctx, oneText())
+			_, err = client.EmbedTexts(ctx, embedconfig.RoleDocument, []string{"alpha"})
 			assert.Equal(t, cancelOn, calls)
 			require.ErrorIs(t, err, context.Canceled)
 			var api *embedclient.APIError
@@ -400,22 +405,53 @@ func TestInvalidVectorRetryCancellation(t *testing.T) {
 	}
 }
 
-func TestInvalidVectorMediaFailure(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		input := readBody(t, r)["inputs"].([]any)[0].(map[string]any)
-		if input["text"] != nil {
-			_, _ = io.WriteString(w, `{"data":[{"index":0,"embedding":[1,0]}]}`)
-			return
-		}
-		_, _ = io.WriteString(w, `{"data":[{"index":0,"embedding":[0,0]}]}`)
-	}))
-	t.Cleanup(server.Close)
-	client, err := embedclient.New(embedclient.Options{Model: unitModel(), Deployment: embedconfig.Deployment{API: embedconfig.APIKit, BaseURL: server.URL}})
-	require.NoError(t, err)
-	_, err = client.EmbedInputs(t.Context(), []embedclient.Input{{Role: embedconfig.RoleDocument, MediaType: "image/png", Data: []byte{1}}})
-	require.ErrorIs(t, err, embedclient.ErrInvalidVector)
-	var api *embedclient.APIError
-	assert.NotErrorAs(t, err, &api)
+func TestInvalidVectorProbeScope(t *testing.T) {
+	ctx := t.Context()
+	texts := []string{"alpha"}
+	const role = embedconfig.RoleDocument
+	embedTexts := func(c *embedclient.Client) ([][]float32, error) {
+		return c.EmbedTexts(ctx, role, texts)
+	}
+	for _, tc := range []struct {
+		name  string
+		roles embedconfig.Roles
+		call  func(*embedclient.Client) ([][]float32, error)
+		calls int32
+	}{
+		{"Embed", embedconfig.Roles{}, func(c *embedclient.Client) ([][]float32, error) {
+			return c.Embed(ctx, oneText())
+		}, 1},
+		{"EncodeFunc", embedconfig.Roles{}, func(c *embedclient.Client) ([][]float32, error) {
+			return c.EncodeFunc(role)(ctx, texts)
+		}, 1},
+		{"image", embedconfig.Roles{}, func(c *embedclient.Client) ([][]float32, error) {
+			return c.EmbedInputs(ctx, []embedclient.Input{{Role: role, MediaType: "image/png", Data: []byte{1}}})
+		}, 1},
+		{"document formatter", embedconfig.Roles{DocumentFormatter: "titled"}, embedTexts, 1},
+		{"query formatter", embedconfig.Roles{QueryFormatter: "titled"}, embedTexts, 1},
+		{"EmbedTexts", embedconfig.Roles{}, embedTexts, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				input := readBody(t, r)["inputs"].([]any)[0].(map[string]any)
+				if input["text"] == "The quick brown fox jumps over the lazy dog." {
+					_, _ = io.WriteString(w, `{"data":[{"index":0,"embedding":[1,0]}]}`)
+					return
+				}
+				_, _ = io.WriteString(w, `{"data":[{"index":0,"embedding":[0,0]}]}`)
+			}))
+			t.Cleanup(server.Close)
+			client, err := embedclient.New(embedclient.Options{Model: unitModel(), Roles: tc.roles, Deployment: embedconfig.Deployment{API: embedconfig.APIKit, BaseURL: server.URL}})
+			require.NoError(t, err)
+			_, err = tc.call(client)
+			require.ErrorIs(t, err, embedclient.ErrInvalidVector)
+			assert.Equal(t, tc.calls, calls.Load())
+			api, ok := errors.AsType[*embedclient.APIError](err)
+			assert.Equal(t, tc.calls == 3, ok && api.InputRejected())
+		})
+	}
 }
 
 func TestInvalidVectorRetryAfterSplit(t *testing.T) {
@@ -468,7 +504,7 @@ func TestInvalidVectorRetryBackpressure(t *testing.T) {
 		})
 		require.NoError(t, err)
 		start := time.Now()
-		_, err = client.Embed(t.Context(), oneText())
+		_, err = client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"alpha"})
 		require.NoError(t, err)
 		assert.Equal(t, 5, calls)
 		assert.Equal(t, 2*time.Second, time.Since(start))
@@ -545,7 +581,7 @@ func TestInvalidVectorRetryRecovery(t *testing.T) {
 				OllamaMetalRecovery: true,
 			})
 			require.NoError(t, err)
-			got, err := client.Embed(t.Context(), oneText())
+			got, err := client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"alpha"})
 			if tc.primary500 && tc.cpuStatus == 200 {
 				require.NoError(t, err)
 				assert.Equal(t, [][]float32{{0, 1}}, got)
