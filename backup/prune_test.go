@@ -281,6 +281,13 @@ func TestPruneKeepsOldCopiesWhenReplacementIsDamaged(t *testing.T) {
 		data[offset] ^= 0x01
 		require.NoError(t, os.WriteFile(path, data, 0o600))
 	}
+	indexFiles := func(t *testing.T, r *Repo) []string {
+		t.Helper()
+		paths, err := filepath.Glob(r.Path(indexesDirName, "*"+indexExt))
+		require.NoError(t, err)
+		require.NotEmpty(t, paths)
+		return paths
+	}
 	for name, damageNext := range map[string]func(*testing.T, *Repo) (restore func()){
 		"pack": func(t *testing.T, r *Repo) func() {
 			t.Helper()
@@ -313,11 +320,25 @@ func TestPruneKeepsOldCopiesWhenReplacementIsDamaged(t *testing.T) {
 			}
 			return func() { publishFile = original }
 		},
+		"valid but outdated index": func(t *testing.T, r *Repo) func() {
+			t.Helper()
+			outdated, err := os.ReadFile(indexFiles(t, r)[0])
+			require.NoError(t, err)
+			original := publishFile
+			publishFile = func(path string, data []byte, opts ...atomicfile.Option) error {
+				if filepath.Dir(path) == r.Path(indexesDirName) {
+					data = outdated
+				}
+				return original(path, data, opts...)
+			}
+			return func() { publishFile = original }
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			require := require.New(t)
 			r, manifest := buildVerifyFixture(t)
 			consolidatePruneFixture(t, r, 256<<10)
+			indexes := indexFiles(t, r)
 			restore := damageNext(t, r)
 			t.Cleanup(restore)
 
@@ -325,6 +346,7 @@ func TestPruneKeepsOldCopiesWhenReplacementIsDamaged(t *testing.T) {
 			require.ErrorContains(err, "reading back")
 			require.NotEmpty(result.PacksToRepack)
 			require.Empty(result.RemovedPacks)
+			require.Equal(indexes, indexFiles(t, r), "only the old indexes may remain")
 			assertPrunedRestore(t, r, manifest.SnapshotID)
 
 			// The next run discards the damaged copy and finishes the cleanup.

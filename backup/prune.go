@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -95,14 +96,18 @@ func Prune(ctx context.Context, r *Repo, app App, opts PruneOptions) (_ *PruneRe
 	for _, entry := range live {
 		entries = append(entries, entry)
 	}
-	if err := lock.refresh(); err != nil {
-		return result, err
-	}
-	indexID, err := r.WriteIndex(entries)
+	index, err := EncodeIndex(entries)
 	if err != nil {
 		return result, err
 	}
-	if err := readBackPruneIndex(ctx, r, dirs, lock, indexID+indexExt); err != nil {
+	if err := lock.refresh(); err != nil {
+		return result, err
+	}
+	indexID, err := r.writeEncodedIndex(index)
+	if err != nil {
+		return result, err
+	}
+	if err := readBackPruneIndex(ctx, r, dirs, lock, indexID+indexExt, index); err != nil {
 		return result, err
 	}
 	progress.emit(ProgressEvent{Stage: ProgressStageSeal, Done: 1, Total: 1, Final: true})
@@ -227,11 +232,13 @@ func readBackPrunePacks(ctx context.Context, r *Repo, copied map[pack.BlobID]Ind
 }
 
 // readBackPruneIndex checks the merged index before it becomes the only one.
-// Every operation loads all indexes, so a damaged one must not stay published.
-func readBackPruneIndex(ctx context.Context, r *Repo, dirs *pruneDirs, lock *RepoLock, name string) error {
-	data, err := os.ReadFile(r.Path(indexesDirName, name))
-	if err == nil {
-		_, err = DecodeIndex(data)
+// It compares bytes because an outdated index has a valid hash too, but can
+// refer to packs that are about to be deleted. Every operation loads all
+// indexes, so a wrong one must not stay published.
+func readBackPruneIndex(ctx context.Context, r *Repo, dirs *pruneDirs, lock *RepoLock, name string, want []byte) error {
+	got, err := os.ReadFile(r.Path(indexesDirName, name))
+	if err == nil && !bytes.Equal(got, want) {
+		err = errors.New("content differs from what was written")
 	}
 	if err == nil {
 		return nil

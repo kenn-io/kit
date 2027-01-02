@@ -132,6 +132,10 @@ func (r *Repo) WriteIndex(entries []IndexEntry) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return r.writeEncodedIndex(data)
+}
+
+func (r *Repo) writeEncodedIndex(data []byte) (string, error) {
 	id := pack.NewPackID()
 	if err := writeFileAtomic(
 		r,
