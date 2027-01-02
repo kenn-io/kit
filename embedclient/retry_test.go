@@ -364,7 +364,7 @@ func TestInvalidVectorProbeRetryCancellation(t *testing.T) {
 		_, err = client.EmbedTexts(ctx, embedconfig.RoleDocument, []string{"alpha"})
 		assert.Equal(t, 2, calls)
 		require.ErrorIs(t, err, context.Canceled)
-		assert.ErrorIs(t, err, embedclient.ErrInvalidVector)
+		require.ErrorIs(t, err, embedclient.ErrInvalidVector)
 		var vectorErr *embedclient.VectorError
 		require.ErrorAs(t, err, &vectorErr)
 		assert.Equal(t, 0, vectorErr.Index)
