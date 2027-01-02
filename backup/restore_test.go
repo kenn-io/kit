@@ -2252,3 +2252,151 @@ func TestRestoreRejectsDBHashAbsentFromLists(t *testing.T) {
 	require.ErrorContains(err, "appears in no attachment list")
 	require.ErrorContains(err, "deadbeefunlisted")
 }
+
+func TestRestoreNoLockOnReadOnlyRepo(t *testing.T) {
+	require := require.New(t)
+	ctx := t.Context()
+	r := initTestRepo(t)
+	dbPath, attachmentsDir, dataDir, _ := seedBackupFixture(t)
+	_, err := Create(ctx, r, newTestApp(), createOpts(dbPath, attachmentsDir, dataDir, t.TempDir()))
+	require.NoError(err)
+
+	_, err = Restore(ctx, r, newTestApp(), RestoreOptions{
+		TargetDir:   filepath.Join(t.TempDir(), "rejected"),
+		NoLock:      true,
+		ForceUnlock: true,
+	})
+	require.Error(err)
+
+	require.NoError(os.RemoveAll(r.Path(locksDirName)))
+	require.NoError(os.RemoveAll(r.Path(stagingDirName)))
+
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		require.NoError(os.Chmod(r.Root(), 0o500))
+		t.Cleanup(func() { _ = os.Chmod(r.Root(), 0o700) })
+
+		_, err = Restore(ctx, r, newTestApp(), RestoreOptions{
+			TargetDir: filepath.Join(t.TempDir(), "blocked"),
+		})
+		require.ErrorIs(err, os.ErrPermission)
+	}
+
+	target := filepath.Join(t.TempDir(), "restored")
+	res, err := Restore(ctx, r, newTestApp(), RestoreOptions{
+		TargetDir: target,
+		NoLock:    true,
+	})
+	require.NoError(err)
+	require.Positive(res.AttachmentBlobs)
+	_, statErr := os.Stat(filepath.Join(target, "app.db"))
+	require.NoError(statErr)
+
+	_, statErr = os.Stat(r.Path(locksDirName))
+	require.ErrorIs(statErr, os.ErrNotExist, "NoLock restore must not create locks dir")
+	_, statErr = os.Stat(r.Path(stagingDirName))
+	require.ErrorIs(statErr, os.ErrNotExist, "NoLock restore must not create staging dir")
+}
+
+func TestRestoreOverwriteSweepsOrphanedContentTempFiles(t *testing.T) {
+	require := require.New(t)
+	ctx := t.Context()
+	r := initTestRepo(t)
+	dbPath, attachmentsDir, dataDir, _ := seedBackupFixture(t)
+	_, err := Create(ctx, r, newTestApp(), createOpts(dbPath, attachmentsDir, dataDir, t.TempDir()))
+	require.NoError(err)
+
+	target := filepath.Join(t.TempDir(), "target")
+	_, err = Restore(ctx, r, newTestApp(), RestoreOptions{TargetDir: target})
+	require.NoError(err)
+
+	// Find every content shard directory Restore wrote to.
+	contentRoot := filepath.Join(target, "content")
+	shards, err := os.ReadDir(contentRoot)
+	require.NoError(err)
+	require.NotEmpty(shards)
+
+	usedShards := make(map[string]bool, len(shards))
+	var orphans []string
+	var bystanders []string
+	for _, shard := range shards {
+		if !shard.IsDir() {
+			continue
+		}
+		usedShards[shard.Name()] = true
+		shardDir := filepath.Join(contentRoot, shard.Name())
+		orphan := filepath.Join(shardDir, ".restore-"+pack.NewPackID())
+		require.NoError(os.WriteFile(orphan, []byte("half-written attachment"), 0o600))
+		orphans = append(orphans, orphan)
+
+		notULID := filepath.Join(shardDir, ".restore-not-a-ulid")
+		require.NoError(os.WriteFile(notULID, []byte("keep me"), 0o600))
+		bystanders = append(bystanders, notULID)
+
+		dirNamedLikeTemp := filepath.Join(shardDir, ".restore-"+pack.NewPackID())
+		require.NoError(os.Mkdir(dirNamedLikeTemp, 0o700))
+		bystanders = append(bystanders, dirNamedLikeTemp)
+	}
+	require.NotEmpty(orphans)
+
+	// A content shard Restore does not write to must not be touched.
+	unusedShard := "zz"
+	for i := 0; usedShards[unusedShard]; i++ {
+		unusedShard = fmt.Sprintf("z%x", i)
+	}
+	unusedDir := filepath.Join(contentRoot, unusedShard)
+	require.NoError(os.MkdirAll(unusedDir, 0o700))
+	unusedTemp := filepath.Join(unusedDir, ".restore-"+pack.NewPackID())
+	require.NoError(os.WriteFile(unusedTemp, []byte("untouched folder"), 0o600))
+	bystanders = append(bystanders, unusedTemp)
+
+	_, err = Restore(ctx, r, newTestApp(), RestoreOptions{
+		TargetDir: target,
+		Overwrite: true,
+		Jobs:      4,
+	})
+	require.NoError(err)
+
+	for _, orphan := range orphans {
+		_, statErr := os.Stat(orphan)
+		require.ErrorIs(statErr, os.ErrNotExist,
+			"orphaned content temp %s must be swept on overwrite", orphan)
+	}
+	for _, keep := range bystanders {
+		_, statErr := os.Stat(keep)
+		require.NoError(statErr, "bystander %s must survive", keep)
+	}
+}
+
+func TestRemoveStaleContentTempFilesProtectsAllSnapshotPaths(t *testing.T) {
+	require := require.New(t)
+	target := t.TempDir()
+	shardDir := filepath.Join(target, "content", "ab")
+	require.NoError(os.MkdirAll(shardDir, 0o700))
+
+	packedName := ".restore-" + pack.NewPackID()
+	caseAliasName := ".restore-" + pack.NewPackID()
+	orphanName := ".restore-" + pack.NewPackID()
+	for _, name := range []string{packedName, caseAliasName, orphanName} {
+		require.NoError(os.WriteFile(filepath.Join(shardDir, name), []byte("data"), 0o600))
+	}
+
+	root, err := openRestoreRoot(target)
+	require.NoError(err)
+	t.Cleanup(func() { _ = root.Close() })
+
+	st := &restoreState{root: root, existed: true, target: target}
+	writeRels := []string{"ab/loose-fallback"}
+	allRels := []string{
+		"ab/loose-fallback",
+		"ab/" + packedName,
+		"ab/" + strings.ToUpper(caseAliasName),
+	}
+	require.NoError(st.removeStaleContentTempFiles("content", writeRels, allRels))
+
+	_, statErr := os.Stat(filepath.Join(shardDir, orphanName))
+	require.ErrorIs(statErr, os.ErrNotExist, "unowned orphan must be removed")
+	_, statErr = os.Stat(filepath.Join(shardDir, packedName))
+	require.NoError(statErr, "packed snapshot path must survive")
+	_, statErr = os.Stat(filepath.Join(shardDir, caseAliasName))
+	require.NoError(statErr, "case-folded snapshot path alias must survive")
+}

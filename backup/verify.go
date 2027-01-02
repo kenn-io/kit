@@ -21,6 +21,11 @@ type VerifyOptions struct {
 	All         bool
 	Quick       bool
 	ForceUnlock bool
+	// NoLock skips acquiring the shared repository lock. Use this only on a
+	// write-protected or immutable copy of a repository where no concurrent
+	// writer (create, forget, prune) can run; without a lock, a concurrent
+	// prune can remove packs while Verify is reading them.
+	NoLock bool
 	// Jobs is the number of concurrent content-blob read workers used in
 	// full mode. Zero or negative selects one worker per CPU. Use 1 to read
 	// packs strictly one at a time — the right choice when the repository
@@ -55,8 +60,9 @@ type VerifyResult struct {
 var errBlobUnreadable = errors.New("backup: referenced blob failed verification")
 
 // Verify checks a backup repository's integrity (FORMAT.md, Verification Model). It takes
-// a SHARED repo lock (released on return): concurrent verifies and restores
-// are safe, but a running create/prune (exclusive) is not.
+// a SHARED repo lock (released on return) unless VerifyOptions.NoLock is set:
+// concurrent verifies and restores are safe, but a running create/prune
+// (exclusive) is not.
 //
 // Snapshot selection: All verifies every manifest, SnapshotID verifies one
 // (an error if it does not exist), and the default verifies only the latest.
@@ -72,11 +78,16 @@ func Verify(ctx context.Context, r *Repo, app App, opts VerifyOptions) (*VerifyR
 	if err := validatePackExtension(app.PackFileExtension()); err != nil {
 		return nil, err
 	}
-	lock, err := r.AcquireSharedLock("verify", opts.ForceUnlock)
-	if err != nil {
-		return nil, err
+	if opts.NoLock && opts.ForceUnlock {
+		return nil, errors.New("backup: VerifyOptions.NoLock and ForceUnlock cannot both be set")
 	}
-	defer func() { _ = lock.Release() }()
+	if !opts.NoLock {
+		lock, err := r.AcquireSharedLock("verify", opts.ForceUnlock)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = lock.Release() }()
+	}
 
 	manifests, err := selectManifests(r, opts)
 	if err != nil {

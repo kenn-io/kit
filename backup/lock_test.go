@@ -16,6 +16,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/kit/pack"
 )
 
 func initTestRepo(t *testing.T) *Repo {
@@ -156,7 +158,7 @@ func TestHeartbeatReadErrorKeepsExclusiveLock(t *testing.T) {
 		require := require.New(t)
 		r := initTestRepo(t)
 		oldInterval, oldStale, oldRead := lockHeartbeatInterval, lockStaleAfter, readHeartbeatLock
-		lockHeartbeatInterval, lockStaleAfter = 10*time.Millisecond, 100*time.Millisecond
+		lockHeartbeatInterval, lockStaleAfter = 10*time.Second, 100*time.Second
 		t.Cleanup(func() { lockHeartbeatInterval, lockStaleAfter, readHeartbeatLock = oldInterval, oldStale, oldRead })
 
 		var reads atomic.Int32
@@ -599,4 +601,164 @@ func TestOversizedLockEnforcesBoundsWithoutTreatingAsAbsent(t *testing.T) {
 	got, readErr := os.ReadFile(lockPath)
 	require.NoError(t, readErr)
 	assert.Equal(t, oversized, got, "oversized lock must be restored intact, never deleted")
+}
+
+func TestLockStalenessUsesStorageClock(t *testing.T) {
+	t.Run("server clock behind local clock keeps active exclusive lock", func(t *testing.T) {
+		require := require.New(t)
+		r := initTestRepo(t)
+
+		l, err := r.AcquireExclusiveLock("create", false)
+		require.NoError(err)
+		l.stopHeartbeat()
+
+		// Simulate a file server whose clock is 1 hour behind this host.
+		// The lock mtime is 1 hour old by local time, but only 5 minutes old
+		// on the server's clock.
+		serverLockTime := time.Now().Add(-time.Hour).Truncate(time.Second)
+		require.NoError(os.Chtimes(l.path, serverLockTime, serverLockTime))
+
+		oldClock := lockClock
+		serverNow := serverLockTime.Add(5 * time.Minute)
+		lockClock = func(string) (time.Time, error) { return serverNow, nil }
+		t.Cleanup(func() { lockClock = oldClock })
+
+		_, err = r.AcquireExclusiveLock("prune", false)
+		require.ErrorIs(err, ErrRepoLocked)
+		_, err = r.AcquireSharedLock("verify", false)
+		require.ErrorIs(err, ErrRepoLocked)
+
+		// Once the server clock advances past lockStaleAfter, the lock is reaped.
+		serverNow = serverLockTime.Add(lockStaleAfter + time.Minute)
+		l2, err := r.AcquireExclusiveLock("prune", false)
+		require.NoError(err)
+		require.NoError(l2.Release())
+	})
+
+	t.Run("server clock behind local clock keeps active shared lock", func(t *testing.T) {
+		require := require.New(t)
+		r := initTestRepo(t)
+
+		shared, err := r.AcquireSharedLock("verify", false)
+		require.NoError(err)
+		shared.stopHeartbeat()
+
+		serverLockTime := time.Now().Add(-time.Hour).Truncate(time.Second)
+		require.NoError(os.Chtimes(shared.path, serverLockTime, serverLockTime))
+
+		oldClock, oldTimeout, oldPoll := lockClock, sharedWaitTimeout, sharedWaitPoll
+		sharedWaitTimeout, sharedWaitPoll = 60*time.Millisecond, 10*time.Millisecond
+		lockClock = func(string) (time.Time, error) { return serverLockTime.Add(5 * time.Minute), nil }
+		t.Cleanup(func() {
+			lockClock, sharedWaitTimeout, sharedWaitPoll = oldClock, oldTimeout, oldPoll
+		})
+
+		_, err = r.AcquireExclusiveLock("prune", false)
+		require.ErrorIs(err, ErrRepoLocked)
+		require.NoError(shared.Release())
+	})
+
+	t.Run("server clock ahead of local clock reaps stale lock promptly", func(t *testing.T) {
+		require := require.New(t)
+		r := initTestRepo(t)
+
+		l, err := r.AcquireExclusiveLock("create", false)
+		require.NoError(err)
+		l.stopHeartbeat()
+
+		// Lock mtime is 1 hour in the future locally, but already past
+		// lockStaleAfter according to the file server's clock.
+		serverLockTime := time.Now().Add(time.Hour).Truncate(time.Second)
+		require.NoError(os.Chtimes(l.path, serverLockTime, serverLockTime))
+
+		oldClock := lockClock
+		lockClock = func(string) (time.Time, error) {
+			return serverLockTime.Add(lockStaleAfter + time.Minute), nil
+		}
+		t.Cleanup(func() { lockClock = oldClock })
+
+		l2, err := r.AcquireExclusiveLock("prune", false)
+		require.NoError(err)
+		require.NoError(l2.Release())
+	})
+
+	t.Run("probe leaves no files and only stale valid probes are reaped", func(t *testing.T) {
+		require := require.New(t)
+		r := initTestRepo(t)
+		locksDir := r.Path(locksDirName)
+
+		gotNow, err := probeLockClock(locksDir)
+		require.NoError(err)
+		require.False(gotNow.IsZero())
+		entries, err := os.ReadDir(locksDir)
+		require.NoError(err)
+		require.Empty(entries)
+
+		staleProbe := filepath.Join(locksDir, clockProbePrefix+pack.NewPackID()+".tmp")
+		freshProbe := filepath.Join(locksDir, clockProbePrefix+pack.NewPackID()+".tmp")
+		unrelatedFile := filepath.Join(locksDir, clockProbePrefix+"notes.txt")
+		unrelatedDir := filepath.Join(locksDir, clockProbePrefix+"dir")
+		dirNamedLikeProbe := filepath.Join(locksDir, clockProbePrefix+pack.NewPackID()+".tmp")
+		require.NoError(os.WriteFile(staleProbe, nil, 0o600))
+		require.NoError(os.WriteFile(freshProbe, nil, 0o600))
+		require.NoError(os.WriteFile(unrelatedFile, []byte("keep"), 0o600))
+		require.NoError(os.Mkdir(unrelatedDir, 0o700))
+		require.NoError(os.Mkdir(dirNamedLikeProbe, 0o700))
+		stale := time.Now().Add(-lockStaleAfter - time.Minute)
+		for _, p := range []string{staleProbe, unrelatedFile, unrelatedDir, dirNamedLikeProbe} {
+			require.NoError(os.Chtimes(p, stale, stale))
+		}
+
+		l, err := r.AcquireExclusiveLock("create", false)
+		require.NoError(err)
+		defer func() { require.NoError(l.Release()) }()
+
+		_, statErr := os.Stat(staleProbe)
+		require.ErrorIs(statErr, os.ErrNotExist)
+		for _, keep := range []string{freshProbe, unrelatedFile, unrelatedDir, dirNamedLikeProbe} {
+			_, statErr = os.Stat(keep)
+			require.NoError(statErr, "non-stale or non-probe entry %s must survive", filepath.Base(keep))
+		}
+	})
+
+	t.Run("reap reuses sampled clock and probe errors surface", func(t *testing.T) {
+		require := require.New(t)
+		r := initTestRepo(t)
+
+		l, err := r.AcquireExclusiveLock("create", false)
+		require.NoError(err)
+		l.stopHeartbeat()
+
+		stale := time.Now().Add(-lockStaleAfter - time.Minute)
+		require.NoError(os.Chtimes(l.path, stale, stale))
+
+		oldClock := lockClock
+		var calls atomic.Int32
+		lockClock = func(dir string) (time.Time, error) {
+			calls.Add(1)
+			return probeLockClock(dir)
+		}
+		t.Cleanup(func() { lockClock = oldClock })
+
+		l2, err := r.AcquireExclusiveLock("prune", false)
+		require.NoError(err)
+		require.Equal(int32(1), calls.Load(), "reaping a stale exclusive lock must not re-probe during the claim window")
+		require.NoError(l2.Release())
+
+		// Clock probe failure when evaluating a shared lock surfaces as an error
+		// rather than masking the filesystem failure as lock contention.
+		shared, err := r.AcquireSharedLock("verify", false)
+		require.NoError(err)
+		shared.stopHeartbeat()
+		require.NoError(os.Chtimes(shared.path, stale, stale))
+
+		clockBoom := errors.New("probe failed")
+		lockClock = func(string) (time.Time, error) { return time.Time{}, clockBoom }
+
+		_, err = r.AcquireExclusiveLock("prune", false)
+		require.ErrorIs(err, clockBoom)
+		require.NotErrorIs(err, ErrRepoLocked)
+		_, statErr := os.Stat(shared.path)
+		require.NoError(statErr, "shared lock must remain intact when clock probe fails")
+	})
 }

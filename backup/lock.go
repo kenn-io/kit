@@ -34,6 +34,18 @@ const exclusiveLockName = "exclusive.json"
 // remove/restore leaves one behind; reapStaleClaims sweeps stale ones.
 const releasingClaimPrefix = "releasing-"
 
+// clockProbePrefix names the empty temporary files probeLockClock creates and
+// immediately removes in locks/ to read the storage filesystem's current clock.
+// A crash between create and remove leaves one behind; reapStaleClaims sweeps
+// stale ones alongside orphaned releasing-* claims.
+const clockProbePrefix = "clock-"
+
+// lockClock returns the current time according to the filesystem holding dir
+// so staleness checks compare server-assigned lock mtimes against the server's
+// own clock rather than the local host's wall clock. Tests swap it to simulate
+// clock skew between a client and a file server.
+var lockClock = probeLockClock
+
 // sharedLockPostPlantHook runs between planting a shared lock file and the
 // exclusive re-check; tests use it to open the race window deterministically.
 var sharedLockPostPlantHook = func() {}
@@ -176,33 +188,83 @@ func (r *Repo) ensureWorkingDirs() error {
 	return nil
 }
 
-// lockIsFresh reports whether a lock file's mtime is recent enough that its
-// holder is presumed alive (refreshed within lockStaleAfter of now). Every
-// reaper judges staleness through this one helper so the threshold stays
-// consistent.
-func lockIsFresh(info os.FileInfo) bool {
-	return time.Since(info.ModTime()) <= lockStaleAfter
+// probeLockClock reads the storage filesystem's current time by creating,
+// closing, stating, and removing a unique temporary file in dir. Closing
+// before stat ensures remote filesystems flush close-to-open attributes and
+// lets Windows remove the file afterward.
+func probeLockClock(dir string) (time.Time, error) {
+	path := filepath.Join(dir, clockProbePrefix+pack.NewPackID()+".tmp")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer func() { _ = os.Remove(path) }()
+	if err := f.Close(); err != nil {
+		return time.Time{}, err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return info.ModTime(), nil
 }
 
-// reapStaleClaims removes orphaned releasing-*.json claim files left by a
-// crash between claimLockFile and the matching remove/restore. Fresh claims
-// belong to an in-progress reap or release and are left alone. Best-effort:
-// a failed scan or remove leaves the sweep for a later acquisition.
+// lockIsFresh reports whether a lock file's mtime is recent enough that its
+// holder is presumed alive (refreshed within lockStaleAfter of the storage
+// filesystem's clock now). Every reaper judges staleness through this one
+// helper so the threshold stays consistent.
+func lockIsFresh(info os.FileInfo, now time.Time) bool {
+	return now.Sub(info.ModTime()) <= lockStaleAfter
+}
+
+func isClockProbeName(name string) bool {
+	rest, ok := strings.CutPrefix(name, clockProbePrefix)
+	if !ok {
+		return false
+	}
+	id, ok := strings.CutSuffix(rest, ".tmp")
+	return ok && pack.IsValidPackID(id)
+}
+
+// reapStaleClaims removes orphaned releasing-*.json claim files and
+// clock-<ulid>.tmp probe files left by a crash before cleanup. Fresh files
+// belong to an in-progress reap, release, or clock probe and are left alone.
+// Best-effort: a failed scan, clock probe, or remove leaves the sweep for a
+// later acquisition.
 func (r *Repo) reapStaleClaims() {
-	entries, err := os.ReadDir(r.Path(locksDirName))
+	locksDir := r.Path(locksDirName)
+	entries, err := os.ReadDir(locksDir)
 	if err != nil {
 		return
 	}
+	var now time.Time
+	var haveNow bool
 	for _, e := range entries {
-		if !strings.HasPrefix(e.Name(), releasingClaimPrefix) {
+		name := e.Name()
+		isClaim := strings.HasPrefix(name, releasingClaimPrefix)
+		isProbe := !isClaim && isClockProbeName(name)
+		if !isClaim && !isProbe {
 			continue
+		}
+		if isProbe && e.IsDir() {
+			continue
+		}
+		if !haveNow {
+			now, err = lockClock(locksDir)
+			if err != nil {
+				return
+			}
+			haveNow = true
 		}
 		info, err := e.Info()
 		if err != nil {
 			continue // vanished between readdir and stat
 		}
-		if !lockIsFresh(info) {
-			_ = os.Remove(r.Path(locksDirName, e.Name()))
+		if isProbe && !info.Mode().IsRegular() {
+			continue
+		}
+		if !lockIsFresh(info, now) {
+			_ = os.Remove(filepath.Join(locksDir, name))
 		}
 	}
 }
@@ -221,8 +283,18 @@ func clearConflicting(path string, force bool) error {
 			err,
 		)
 	}
-	if force || !lockIsFresh(info) {
-		removed, err := reapLock(path, force)
+	var now time.Time
+	stale := false
+	if !force {
+		var clockErr error
+		now, clockErr = lockClock(filepath.Dir(path))
+		if clockErr != nil {
+			return fmt.Errorf("backup: checking lock clock: %w", clockErr)
+		}
+		stale = !lockIsFresh(info, now)
+	}
+	if force || stale {
+		removed, err := reapLock(path, force, now)
 		if err != nil {
 			return err
 		}
@@ -241,22 +313,40 @@ func clearConflicting(path string, force bool) error {
 }
 
 func (r *Repo) freshSharedLocks(force bool) ([]string, error) {
-	entries, err := os.ReadDir(r.Path(locksDirName))
+	locksDir := r.Path(locksDirName)
+	entries, err := os.ReadDir(locksDir)
 	if err != nil {
 		return nil, fmt.Errorf("backup: reading locks dir: %w", err)
 	}
 	var holders []string
+	var now time.Time
+	var haveNow bool
 	for _, e := range entries {
 		if !strings.HasPrefix(e.Name(), "shared-") {
 			continue
 		}
-		path := r.Path(locksDirName, e.Name())
+		path := filepath.Join(locksDir, e.Name())
 		info, err := e.Info()
 		if err != nil {
 			continue // lock vanished between readdir and stat
 		}
-		if force || !lockIsFresh(info) {
-			if removed, _ := reapLock(path, force); removed {
+		stale := false
+		if !force {
+			if !haveNow {
+				now, err = lockClock(locksDir)
+				if err != nil {
+					return nil, fmt.Errorf("backup: checking lock clock: %w", err)
+				}
+				haveNow = true
+			}
+			stale = !lockIsFresh(info, now)
+		}
+		if force || stale {
+			removed, reapErr := reapLock(path, force, now)
+			if reapErr != nil {
+				return nil, reapErr
+			}
+			if removed {
 				continue
 			}
 			// Still fresh after the claim: count it as a live holder below.
@@ -426,8 +516,10 @@ func copyClaimToLock(path, claim string, claimed os.FileInfo) (restored bool, er
 // replanted by a successor, between the staleness check and the removal would
 // otherwise be deleted out from under a live holder. Claiming by rename first
 // means the file re-evaluated and removed is the one this call solely owns.
+// now is the storage-clock sample already read before claiming, avoiding extra
+// filesystem I/O while the lock path is momentarily vacant.
 // removed reports whether the conflicting lock is gone afterward.
-func reapLock(path string, force bool) (removed bool, err error) {
+func reapLock(path string, force bool, now time.Time) (removed bool, err error) {
 	claim, err := claimLockFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return true, nil // already gone
@@ -440,8 +532,18 @@ func reapLock(path string, force bool) (removed bool, err error) {
 		)
 	}
 	if !force {
-		if info, statErr := os.Stat(claim); statErr == nil &&
-			lockIsFresh(info) {
+		info, statErr := os.Stat(claim)
+		if errors.Is(statErr, os.ErrNotExist) {
+			return true, nil
+		}
+		if statErr != nil {
+			_, restoreErr := returnClaimedLock(path, claim)
+			return false, errors.Join(
+				fmt.Errorf("backup: checking claimed lock %s: %w", filepath.Base(path), statErr),
+				restoreErr,
+			)
+		}
+		if lockIsFresh(info, now) {
 			// Refreshed or replanted since we judged it stale: put it back.
 			if _, err := returnClaimedLock(path, claim); err != nil {
 				return false, err

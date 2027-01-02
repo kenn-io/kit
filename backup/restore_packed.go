@@ -213,6 +213,22 @@ func (s *restoreState) restorePackedAttachments(
 			BytesDone: s.doneByte, BytesTotal: result.totalBytes,
 		})
 	}
+	var allRels []string
+	for _, ref := range inventory.refs {
+		allRels = append(allRels, inventory.paths[ref.Hash]...)
+	}
+	var looseRels []string
+	for _, packID := range looseOrder {
+		for _, ref := range looseGroups[packID] {
+			looseRels = append(looseRels, inventory.paths[ref.Hash]...)
+		}
+	}
+	for _, ref := range inventory.chunked {
+		looseRels = append(looseRels, inventory.paths[ref.Hash]...)
+	}
+	if err := s.removeStaleContentTempFiles(contentDir, looseRels, allRels); err != nil {
+		return packedRestoreResult{}, err
+	}
 	if err := s.runPackGroups(ctx, looseOrder, func(packID string) {
 		s.restorePackAttachments(ctx, contentDir, packID, looseGroups[packID], inventory.paths, result.totalBlobs, result.totalBytes)
 	}); err != nil {

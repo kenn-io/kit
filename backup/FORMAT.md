@@ -2,7 +2,7 @@
 type: Reference
 title: "Backup Repository Format"
 description: "On-disk layout and interoperability rules for backup repositories."
-generated: { by: claude-code/claude-opus-5.6, at: "2027-01-02T10:09:10Z" }
+generated: { by: antigravity/gemini-4-neon-high, at: "2027-01-02T12:13:34Z" }
 ---
 
 # Backup Repository Format
@@ -78,12 +78,18 @@ packs — and, for encrypted repositories, renaming a pack file also breaks it: 
 derived from the filename (basename minus extension) participates in the footer's AAD.
 
 ```
-header:   "MVPK" | version u8 (=1) | flags u8
-frames:   one frame per blob, concatenated
-footer:   entry table | footer trailer ("KPVM" magic, SHA-256 over footer region)
+header (6 bytes):  "MVPK" [4] | version u8 (=1) | flags u8 (bit 0 = encrypted)
+frames:            one frame per blob, concatenated starting at byte offset 6
+footer region:     entry_count u32 | entries (61 bytes each)
+  entry (61 B):    blob_id [32] | offset u64 | stored_len u64 | raw_len u64 |
+                   flags u8 | crc32c u32
+plain trailer (40 bytes):
+                   footer_len u32 | sha256 [32] | "KPVM" [4]
+encrypted trailer (20 bytes, reserved):
+                   footer_offset u64 | footer_stored_len u64 | "KPVM" [4]
 ```
 
-Each footer entry records the blob ID, offset, stored length, raw length, CRC32-C of the stored bytes, and per-blob flags (`compressed`, `encrypted`). Each frame is either the raw content or a zstd frame: compression (level 3 by default, `zstd_level` configurable 1–19) is kept only if it saves at least 3%, so already-compressed content (most media attachments) is stored raw rather than burning CPU for nothing. Raw blob size is capped at 4 GiB (`maxRawLen`), and readers reject stored lengths beyond that bound plus a small overhead allowance before allocating.
+Each 61-byte footer entry records, in order: the 32-byte blob ID, file offset (`u64`), stored length (`u64`), raw length (`u64`), per-blob `flags` (`u8`: bit 0 `0x01` = `compressed`, bit 1 `0x02` = `encrypted`), and the Castagnoli CRC32-C (`u32`) of the stored bytes. For plain packs, `footer_len` is `4 + entry_count * 61` (the byte length of the footer region) and the 32-byte trailer `sha256` covers `footer_region || footer_len` — both the footer region and the 4-byte `footer_len` field immediately following it. For encrypted packs, the footer region is AEAD-sealed and followed by the 20-byte plaintext trailer giving its offset and stored length. Each frame is either the raw content or a zstd frame: compression (level 3 by default, `zstd_level` configurable 1–19) is kept only if it saves at least 3%, so already-compressed content (most media attachments) is stored raw rather than burning CPU for nothing. Raw blob size is capped at 4 GiB (`maxRawLen`), and readers reject stored lengths beyond that bound plus a small overhead allowance before allocating.
 
 Reading a blob verifies, in order: the footer trailer hash (at open), the entry CRC over stored bytes, then — after decompression — that SHA-256 of the result equals the blob ID.
 
@@ -397,7 +403,7 @@ The ID is content-derived: identical content at the same second produces the sam
 
 **Trust model.** The content-derived ID is tamper-evidence, not cryptographic authentication: it is an unkeyed hash binding a manifest's content to its filename, so corruption, renames, and serving different content under a known ID are all detected — but an actor who can write to the repository can add a wholly new, internally consistent snapshot (packs, index, and manifest with a correctly derived ID) that readers accept, and an empty `SnapshotID` restores whatever snapshot sorts latest. Restoring from storage that other principals can write therefore requires pinning the expected snapshot ID through a trusted channel (`RestoreOptions.SnapshotID`); repository encryption (planned, below) closes this fully by binding every object to a key the repository does not store.
 
-Manifests hash Go's canonical struct-order JSON encoding, and the manifest contains no map-typed fields, so serialization is fully deterministic. This is a deliberate reason the format uses JSON rather than a schema-compiled encoding such as protobuf: protobuf serialization is not canonical across implementations or library versions, which would break content-derived IDs, and its silently-ignore-unknown-fields evolution model is the opposite of what a backup format wants — unknown data must be refused via explicit versioning, not skipped. JSON manifests are also inspectable with nothing but `cat` and `jq`, which matters when debugging a decade-old repository.
+Manifests hash Go's canonical struct-order `encoding/json.Marshal` output, and the manifest contains no map-typed fields, so serialization is fully deterministic. Note that Go's `encoding/json.Marshal` HTML-escapes `<`, `>`, and `&` inside JSON strings as `\u003c`, `\u003e`, and `\u0026`, and escapes U+2028 (Line Separator) and U+2029 (Paragraph Separator) as `\u2028` and `\u2029` (lowercase hex); non-Go readers must apply those same escapes to struct string fields when recomputing a snapshot ID. The opaque `stats` field is marshaled as `json.RawMessage`, so compacting preserves whatever JSON escape spelling it already carries (for example `\u003C` versus `\u003c`). This is a deliberate reason the format uses JSON rather than a schema-compiled encoding such as protobuf: protobuf serialization is not canonical across implementations or library versions, which would break content-derived IDs, and its silently-ignore-unknown-fields evolution model is the opposite of what a backup format wants — unknown data must be refused via explicit versioning, not skipped. JSON manifests are also inspectable with nothing but `cat` and `jq`, which matters when debugging a decade-old repository.
 
 ## Crash Consistency
 
@@ -416,7 +422,9 @@ process can leave sealed packs unindexed; `Prune` reclaims those too.
 
 ## Locking
 
-`create` holds an exclusive lock; `verify` holds a shared lock (concurrent verifies allowed). Locks are JSON files under `locks/` recording hostname, PID, operation, and acquisition time; holders refresh the file mtime every 30 seconds after re-verifying they still own the file, and locks older than 30 minutes are reaped as stale. A holder that was suspended for longer can lose its lock that way, so `create` checks that it still holds the lock before it writes the manifest, and `Prune` and `Forget` check before each file they delete. Acquisition uses a plant-then-recheck handshake on both sides to close the create/verify race window, and release re-reads the file and removes it only if every field still matches the holder's own record.
+`create`, `forget`, and `prune` hold an exclusive lock; `verify`, `restore`, and `OpenSnapshot` hold a shared lock by default (concurrent readers allowed). Locks are JSON files under `locks/` recording hostname, PID, operation, and acquisition time; holders refresh the file mtime every 30 seconds after re-verifying they still own the file, and locks older than 30 minutes are reaped as stale. Staleness is judged against the storage filesystem's own clock — measured by creating, stating, and removing a temporary probe file in `locks/` — rather than the local host's wall clock, so clock skew between clients and a file server does not prematurely steal active locks or prolong crashed ones. A holder that was suspended for longer can lose its lock that way, so `create` checks that it still holds the lock before it writes the manifest, and `Prune` and `Forget` check before each file they delete. Acquisition uses a plant-then-recheck handshake on both sides to close the create/verify race window, and release re-reads the file and removes it only if every field still matches the holder's own record.
+
+Because shared locks write files into `locks/`, `Verify`, `Restore`, and `OpenSnapshot` require write access to the repository by default. On a write-protected or immutable copy where no concurrent writer can run, set `VerifyOptions.NoLock` or `RestoreOptions.NoLock` to skip repository locking.
 
 ## Freeze Protocol
 
