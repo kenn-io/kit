@@ -123,7 +123,7 @@ func applyNestedJSONHooks(
 		if owner.former != nil {
 			owner.adopt(hook.name, hook.matcher, nestedText(owner.former))
 		}
-		if hook.formerMatcher != "" && !owner.hasRecord() {
+		if hook.formerMatcher != "" {
 			// Earlier kit versions wrote the narrower shell matcher before
 			// expanding it (for example Bash -> Bash|PowerShell on Windows).
 			owner.adopt(hook.name, hook.formerMatcher, nestedText(handler))

@@ -61,7 +61,8 @@
 // A sidecar beside the config records which marked commands the application
 // wrote. Install leaves any other marked command and returns ErrForeignHook
 // without writing; Uninstall removes the rest and returns it. Without a
-// record, a command identical to the current registration that declares no
+// record, a command identical to the current registration (or its earlier
+// narrower matcher, such as Bash on Windows Claude Code) that declares no
 // other manager is adopted. ReplaceForeign takes every marked command over.
 // Nested JSON reinstalls retain the group and handler positions of existing
 // event/matcher registrations. Changed matchers reuse single-handler groups

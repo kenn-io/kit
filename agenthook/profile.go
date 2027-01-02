@@ -49,7 +49,9 @@ const (
 // ToolBash is the Claude Code tool name for shell execution. Profiles map this
 // exact matcher to the corresponding native tool name, such as Bash|PowerShell
 // for Claude Code on Windows, terminal in Hermes, Execute in Factory Droid,
-// bash in Muse Code and omp, and run_shell_command in Gemini and Qwen.
+// bash in Muse Code and omp, and run_shell_command in Gemini and Qwen. Handle
+// normalizes all native shell tool names (including Claude Code's PowerShell
+// tool) to ToolBash in both typed inputs and CommonInput.Raw.
 const ToolBash = "Bash"
 
 // Profile describes the stable, user-visible properties of an agent hook

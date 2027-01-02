@@ -20,8 +20,9 @@ func claudeProfile() profileSpec {
 func claudeProfileForOS(goos string) profileSpec {
 	shellTool := ToolBash
 	if goos == "windows" {
-		// On Windows without Git Bash (or with CLAUDE_CODE_USE_POWERSHELL_TOOL=1),
-		// Claude Code exposes its shell tool as PowerShell rather than Bash:
+		// On Windows, Claude Code runs shell commands through its PowerShell
+		// tool when Git Bash is unavailable and by default for claude.ai and
+		// Console accounts:
 		// https://code.claude.com/docs/en/hooks#matcher-patterns
 		shellTool = "Bash|PowerShell"
 	}

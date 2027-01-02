@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -134,21 +135,164 @@ func TestClaudeWindowsAdoptsUnrecordedBashMatcher(t *testing.T) {
 	assert.True(t, upgraded.Changed)
 	assert.Contains(t, string(upgraded.Data), `"matcher": "Bash|PowerShell"`)
 
-	// An unrecorded "Bash" hook declaring another manager is still foreign.
-	foreignPath := filepath.Join(t.TempDir(), "settings.json")
-	foreignConfig := strings.Replace(
-		string(planned.Data),
-		`"type": "command"`,
-		`"type": "command", "_managedBy": "other:entry"`,
-		1,
-	)
-	require.NoError(t, os.WriteFile(foreignPath, []byte(foreignConfig), 0o600))
-	foreignOpts := opts
-	foreignOpts.ConfigPath = foreignPath
-	res, err := Install(AgentClaude, foreignOpts)
+	// An unrecorded "Bash" hook declaring another manager is still foreign,
+	// whether _managedBy is on the handler or on the enclosing group.
+	for _, tc := range []struct {
+		name, from, to string
+	}{
+		{"handler _managedBy", `"type": "command"`, `"type": "command", "_managedBy": "other:entry"`},
+		{"group _managedBy", `"matcher": "Bash"`, `"matcher": "Bash", "_managedBy": "other:group"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			foreignPath := filepath.Join(t.TempDir(), "settings.json")
+			foreignConfig := strings.Replace(string(planned.Data), tc.from, tc.to, 1)
+			require.NoError(t, os.WriteFile(foreignPath, []byte(foreignConfig), 0o600))
+			foreignOpts := opts
+			foreignOpts.ConfigPath = foreignPath
+			res, err := Install(AgentClaude, foreignOpts)
+			require.ErrorIs(t, err, ErrForeignHook)
+			require.Len(t, res.Foreign, 1)
+			assert.Equal(t, "Bash", res.Foreign[0].Matcher)
+		})
+	}
+}
+
+func TestClaudeWindowsUninstallsRecordedBashMatcher(t *testing.T) {
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	dir, workspace := t.TempDir(), t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	path := filepath.Join(dir, "settings.json")
+
+	opts := InstallOptions{
+		WorkspaceDir: workspace,
+		ConfigPath:   path,
+		Executable:   executable,
+		Arguments:    []string{"--source", "claude-win-recorded-uninstall"},
+		Marker:       "--source claude-win-recorded-uninstall",
+		Hooks:        []Hook{{Event: EventPreToolUse, Matcher: ToolBash}},
+	}
+
+	withClaudeProfile(t, "linux")
+	_, err = Install(AgentClaude, opts)
+	require.NoError(t, err)
+
+	withClaudeProfile(t, "windows")
+	removed, err := Uninstall(AgentClaude, opts)
+	require.NoError(t, err)
+	assert.True(t, removed.Changed)
+	assert.NotContains(t, string(removed.Data), opts.Marker)
+}
+
+func TestClaudeWindowsAdoptMatchingArgumentsWithPartialRecord(t *testing.T) {
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	dir, workspace := t.TempDir(), t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	path := filepath.Join(dir, "settings.json")
+
+	// Record only SessionStart in the sidecar.
+	withClaudeProfile(t, "windows")
+	_, err = Install(AgentClaude, InstallOptions{
+		WorkspaceDir: workspace,
+		ConfigPath:   path,
+		Executable:   executable,
+		Arguments:    []string{"--source", "claude-win-partial"},
+		Marker:       "--source claude-win-partial",
+		Hooks:        []Hook{{Event: EventSessionStart}},
+	})
+	require.NoError(t, err)
+
+	// Add an unrecorded legacy "Bash" PreToolUse hook from an older binary path.
+	oldBin := filepath.Join(t.TempDir(), filepath.Base(executable))
+	withClaudeProfile(t, "linux")
+	legacyPlan, err := PlanInstall(AgentClaude, InstallOptions{
+		ConfigPath: filepath.Join(t.TempDir(), "settings.json"),
+		Executable: oldBin,
+		Arguments:  []string{"--source", "claude-win-partial"},
+		Marker:     "--source claude-win-partial",
+		Hooks:      []Hook{{Event: EventPreToolUse, Matcher: ToolBash}},
+	})
+	require.NoError(t, err)
+	var currentRoot, legacyRoot map[string]any
+	currentData, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(currentData, &currentRoot))
+	require.NoError(t, json.Unmarshal(legacyPlan.Data, &legacyRoot))
+	currentRoot["hooks"].(map[string]any)["PreToolUse"] = legacyRoot["hooks"].(map[string]any)["PreToolUse"]
+	merged, err := json.Marshal(currentRoot)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, merged, 0o600))
+
+	withClaudeProfile(t, "windows")
+	opts := InstallOptions{
+		WorkspaceDir: workspace,
+		ConfigPath:   path,
+		Executable:   executable,
+		Arguments:    []string{"--source", "claude-win-partial"},
+		Marker:       "--source claude-win-partial",
+		Hooks: []Hook{
+			{Event: EventSessionStart},
+			{Event: EventPreToolUse, Matcher: ToolBash},
+		},
+	}
+
+	// Without AdoptMatchingArguments, the unrecorded Bash hook is foreign.
+	check, err := Check(t.Context(), AgentClaude, opts)
+	require.NoError(t, err)
+	assert.Equal(t, CheckForeign, check.State, check.Reason)
+	_, err = Install(AgentClaude, opts)
 	require.ErrorIs(t, err, ErrForeignHook)
-	require.Len(t, res.Foreign, 1)
-	assert.Equal(t, "Bash", res.Foreign[0].Matcher)
+
+	// With AdoptMatchingArguments, Check sees outdated, Uninstall removes it,
+	// and Install upgrades it in-place to Bash|PowerShell.
+	opts.AdoptMatchingArguments = true
+	check, err = Check(t.Context(), AgentClaude, opts)
+	require.NoError(t, err)
+	assert.Equal(t, CheckOutdated, check.State, check.Reason)
+
+	uninstalled, err := PlanUninstall(AgentClaude, opts)
+	require.NoError(t, err)
+	assert.True(t, uninstalled.Changed)
+	assert.NotContains(t, string(uninstalled.Data), opts.Marker)
+
+	upgraded, err := Install(AgentClaude, opts)
+	require.NoError(t, err)
+	assert.True(t, upgraded.Changed)
+	assert.Contains(t, string(upgraded.Data), `"matcher": "Bash|PowerShell"`)
+	assert.NotContains(t, string(upgraded.Data), `"matcher": "Bash"`)
+
+	if runtime.GOOS == "windows" {
+		// On Windows, also verify adopting an older shell-string Bash entry
+		// written before exec-form hooks existed.
+		shellDir := t.TempDir()
+		t.Setenv("CLAUDE_CONFIG_DIR", shellDir)
+		shellPath := filepath.Join(shellDir, "settings.json")
+		cmds, err := BuildCommand(executable, "--source", "claude-win-shell-legacy")
+		require.NoError(t, err)
+		shellJSON, err := json.Marshal(map[string]any{
+			"hooks": map[string]any{
+				"PreToolUse": []any{map[string]any{
+					"matcher": "Bash",
+					"hooks":   []any{map[string]any{"type": "command", "command": cmds.POSIX}},
+				}},
+			},
+		})
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(shellPath, shellJSON, 0o600))
+		shellOpts := InstallOptions{
+			WorkspaceDir: workspace,
+			ConfigPath:   shellPath,
+			Executable:   executable,
+			Arguments:    []string{"--source", "claude-win-shell-legacy"},
+			Marker:       "--source claude-win-shell-legacy",
+			Hooks:        []Hook{{Event: EventPreToolUse, Matcher: ToolBash}},
+		}
+		res, err := Install(AgentClaude, shellOpts)
+		require.NoError(t, err)
+		assert.True(t, res.Changed)
+		assert.Contains(t, string(res.Data), `"matcher": "Bash|PowerShell"`)
+	}
 }
 
 type claudeToolRecorder struct {
