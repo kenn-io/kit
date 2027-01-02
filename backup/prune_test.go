@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -126,7 +127,7 @@ func TestPruneKeepsMostlyLivePacks(t *testing.T) {
 }
 
 func TestPruneCancellationLeavesRetainedSnapshotsRestorable(t *testing.T) {
-	for _, stage := range []ProgressStage{ProgressStageSeal, ProgressStagePruneIndexes, ProgressStagePrunePacks} {
+	for _, stage := range []ProgressStage{ProgressStagePruneReadBack, ProgressStageSeal, ProgressStagePruneIndexes, ProgressStagePrunePacks} {
 		t.Run(string(stage), func(t *testing.T) {
 			require := require.New(t)
 			r, manifest := buildVerifyFixture(t)
@@ -210,7 +211,7 @@ func TestPruneInterruptedProcessCanRetry(t *testing.T) {
 		require.NoError(t, err)
 		return
 	}
-	for _, stage := range []ProgressStage{ProgressStageSeal, ProgressStagePruneIndexes, ProgressStagePrunePacks} {
+	for _, stage := range []ProgressStage{ProgressStagePruneReadBack, ProgressStageSeal, ProgressStagePruneIndexes, ProgressStagePrunePacks} {
 		t.Run(string(stage), func(t *testing.T) {
 			require := require.New(t)
 			r, manifest := buildVerifyFixture(t)
@@ -270,6 +271,73 @@ func TestPruneFailedIndexSyncDoesNotRetireOldPacks(t *testing.T) {
 	_, err = Prune(t.Context(), r, newTestApp(), PruneOptions{})
 	require.NoError(err)
 	assertPrunedRestore(t, r, manifest.SnapshotID)
+}
+
+func TestPruneKeepsOldCopiesWhenReplacementIsDamaged(t *testing.T) {
+	flipByte := func(t *testing.T, path string, offset int) {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		data[offset] ^= 0x01
+		require.NoError(t, os.WriteFile(path, data, 0o600))
+	}
+	for name, damageNext := range map[string]func(*testing.T, *Repo) (restore func()){
+		"pack": func(t *testing.T, r *Repo) func() {
+			t.Helper()
+			sealed := func() []string {
+				packs, err := filepath.Glob(r.Path(packsDirName, "*", "*"+testPackExt))
+				require.NoError(t, err)
+				return packs
+			}
+			existing := sealed()
+			original := pack.SyncDir
+			pack.SyncDir = func(dir string) error {
+				for _, path := range sealed() {
+					if !slices.Contains(existing, path) {
+						flipByte(t, path, pack.MinEntryOffset)
+					}
+				}
+				return original(dir)
+			}
+			return func() { pack.SyncDir = original }
+		},
+		"index": func(t *testing.T, r *Repo) func() {
+			t.Helper()
+			original := publishFile
+			publishFile = func(path string, data []byte, opts ...atomicfile.Option) error {
+				err := original(path, data, opts...)
+				if err == nil && filepath.Dir(path) == r.Path(indexesDirName) {
+					flipByte(t, path, len(data)/2)
+				}
+				return err
+			}
+			return func() { publishFile = original }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require := require.New(t)
+			r, manifest := buildVerifyFixture(t)
+			consolidatePruneFixture(t, r, 256<<10)
+			restore := damageNext(t, r)
+			t.Cleanup(restore)
+
+			result, err := Prune(t.Context(), r, newTestApp(), PruneOptions{})
+			require.ErrorContains(err, "reading back")
+			require.NotEmpty(result.PacksToRepack)
+			require.Empty(result.RemovedPacks)
+			assertPrunedRestore(t, r, manifest.SnapshotID)
+
+			// The next run discards the damaged copy and finishes the cleanup.
+			restore()
+			result, err = Prune(t.Context(), r, newTestApp(), PruneOptions{})
+			require.NoError(err)
+			require.Subset(result.RemovedPacks, result.PacksToRepack)
+			assertPrunedRestore(t, r, manifest.SnapshotID)
+			after, err := Prune(t.Context(), r, newTestApp(), PruneOptions{DryRun: true})
+			require.NoError(err)
+			require.Empty(after.PacksToRemove)
+		})
+	}
 }
 
 func TestPruneRefusesSymlinkedPackDirectory(t *testing.T) {
