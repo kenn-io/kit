@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 )
 
 const maxHookPayloadBytes = 16 << 20
@@ -92,7 +93,7 @@ func normalize(agent Agent, input io.Reader) ([]byte, error) {
 		return nil, fmt.Errorf("normalize %s hook payload: %w", spec.profile.DisplayName, err)
 	}
 	if err := normalizePayloadString(payload, "tool_name", func(value string) string {
-		if value == spec.shellToolName {
+		if slices.Contains(spec.shellToolNames, value) {
 			return ToolBash
 		}
 		return value

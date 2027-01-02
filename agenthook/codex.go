@@ -30,7 +30,7 @@ func codexProfile() profileSpec {
 		func() (string, error) { return userDotDir(".codex") },
 	)
 	spec.windowsCommandStyle = windowsCommandNested
-	spec.shellToolName = ToolBash
+	spec.shellToolNames = []string{ToolBash}
 	// Codex hooks use the Claude-compatible JSON response and lifecycle input
 	// contract, including SessionStart source and SessionEnd reason:
 	// https://developers.openai.com/codex/config-advanced#hooks

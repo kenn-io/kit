@@ -347,6 +347,10 @@ func prepareInstall(agent Agent, opts InstallOptions) (profileSpec, string, []na
 			}
 			return profileSpec{}, "", nil, fmt.Errorf("%s hooks do not support matchers", spec.profile.DisplayName)
 		}
+		var formerMatcher string
+		if matcher == ToolBash && spec.formerShellTool != "" {
+			formerMatcher = spec.formerShellTool
+		}
 		matcher = nativeMatcher(spec, matcher)
 		if spec.format == formatHermesYAML && matcher != "" &&
 			hook.Event != EventPreToolUse && hook.Event != EventPostToolUse {
@@ -359,7 +363,7 @@ func prepareInstall(agent Agent, opts InstallOptions) (profileSpec, string, []na
 		seen[key] = struct{}{}
 		nativeHooks = append(nativeHooks, nativeHook{
 			event: hook.Event, name: nativeEventName(spec, hook.Event),
-			matcher: matcher, timeout: timeout, statusMessage: hook.StatusMessage,
+			matcher: matcher, formerMatcher: formerMatcher, timeout: timeout, statusMessage: hook.StatusMessage,
 		})
 	}
 	return spec, path, nativeHooks, nil
@@ -369,6 +373,7 @@ type nativeHook struct {
 	event         Event
 	name          string
 	matcher       string
+	formerMatcher string
 	timeout       int
 	statusMessage string
 }

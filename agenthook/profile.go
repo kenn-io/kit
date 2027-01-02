@@ -47,9 +47,9 @@ const (
 )
 
 // ToolBash is the Claude Code tool name for shell execution. Profiles map this
-// exact matcher to the corresponding native tool name, such as terminal in
-// Hermes, Execute in Factory Droid, bash in Muse Code and omp, and run_shell_command
-// in Gemini and Qwen.
+// exact matcher to the corresponding native tool name, such as Bash|PowerShell
+// for Claude Code on Windows, terminal in Hermes, Execute in Factory Droid,
+// bash in Muse Code and omp, and run_shell_command in Gemini and Qwen.
 const ToolBash = "Bash"
 
 // Profile describes the stable, user-visible properties of an agent hook
@@ -114,7 +114,8 @@ type profileSpec struct {
 	profile                     Profile
 	format                      configFormat
 	shellTool                   string
-	shellToolName               string
+	formerShellTool             string
+	shellToolNames              []string
 	defaultDir                  func() (string, error)
 	configEnvSubdir             string
 	configEnvDir                func(string) (string, error)
@@ -171,9 +172,13 @@ func newProfileSpec(
 	shellTool string,
 	defaultDir func() (string, error),
 ) profileSpec {
+	var shellToolNames []string
+	if shellTool != "" {
+		shellToolNames = []string{shellTool}
+	}
 	return profileSpec{
 		profile: profile, format: format, shellTool: shellTool,
-		shellToolName:         shellTool,
+		shellToolNames:        shellToolNames,
 		userPromptRequirement: inputRequired,
 		defaultDir:            defaultDir, timeoutUnit: time.Second, timeoutField: "timeout",
 	}
