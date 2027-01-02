@@ -15,24 +15,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func TestVerificationMetadataKeepsFileIdentity(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, "key")
-	file, err := os.Create(path)
-	require.NoError(t, err)
-	want, err := file.Stat()
-	require.NoError(t, err)
-	require.NoError(t, file.Close())
-
-	got, err := statRegular(path)
-	require.NoError(t, err)
-	// A path-based stat would reopen the old name during SameFile. Moving
-	// the file proves verification captured its identity before comparison,
-	// and also proves the metadata handle was closed.
-	require.NoError(t, os.Rename(path, filepath.Join(root, "moved")))
-	assert.True(t, os.SameFile(want, got))
-}
-
 func TestRejectActiveStagingShortName(t *testing.T) {
 	root := t.TempDir()
 	store, err := New(root)

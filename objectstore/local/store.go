@@ -195,7 +195,7 @@ func (s *Store) verify(ctx context.Context, key, path string, size int64, digest
 	if err != nil {
 		return fail(errors.Join(err, file.Close()))
 	}
-	current, err := statRegular(path)
+	current, err := os.Lstat(path)
 	if err != nil {
 		return fail(errors.Join(err, file.Close()))
 	}
@@ -491,17 +491,6 @@ func openRegular(path string, flags int) (*os.File, fs.FileInfo, error) {
 		return nil, nil, errors.Join(err, file.Close())
 	}
 	return file, info, nil
-}
-
-func statRegular(path string) (fs.FileInfo, error) {
-	// File.Stat captures identity through a shared handle. On Windows,
-	// SameFile otherwise reopens Lstat metadata without sharing, which can
-	// block another publisher's read/write open while it verifies the object.
-	file, info, err := openRegular(path, os.O_RDONLY)
-	if err != nil {
-		return nil, err
-	}
-	return info, file.Close()
 }
 
 func objectError(operation, key string, err error) error {

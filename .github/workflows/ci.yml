@@ -576,3 +576,67 @@ jobs:
           path: gotestsum/*.json
           retention-days: 14
           if-no-files-found: ignore
+
+  publication-trace:
+    name: Trace concurrent local publication
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      GOFLAGS: -trimpath
+      GOWORK: "off"
+    steps:
+      - name: Record job activity
+        uses: step-security/harden-runner@v2.24.1
+        with:
+          egress-policy: audit
+
+      - name: Check out unchanged default branch
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Compile the original concurrent publication test
+        shell: pwsh
+        run: |
+          git rev-parse HEAD
+          go test -c -o "$env:RUNNER_TEMP/local-publication.test.exe" ./objectstore/local
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Trace original concurrent publication file access
+        shell: pwsh
+        run: |
+          $traceDir = Join-Path $env:RUNNER_TEMP 'publication-trace'
+          New-Item -ItemType Directory -Path $traceDir | Out-Null
+          Invoke-WebRequest -Uri 'https://download.sysinternals.com/files/ProcessMonitor.zip' -OutFile "$traceDir/procmon.zip"
+          Expand-Archive "$traceDir/procmon.zip" "$traceDir/procmon"
+          $procmon = "$traceDir/procmon/Procmon64.exe"
+          Start-Process -FilePath $procmon -ArgumentList @('/AcceptEula', '/Quiet', '/Minimized', '/BackingFile', "$traceDir/access.pml")
+          Start-Sleep -Seconds 2
+          try {
+            & "$env:RUNNER_TEMP/local-publication.test.exe" '-test.run=^TestPublishConcurrent$' '-test.count=1000' '-test.failfast' '-test.v' 2>&1 | Tee-Object "$traceDir/test-output.txt"
+            "Test exit code: $LASTEXITCODE"
+          } finally {
+            Start-Process -Wait -FilePath $procmon -ArgumentList @('/AcceptEula', '/Terminate')
+          }
+          Start-Process -Wait -FilePath $procmon -ArgumentList @('/AcceptEula', '/Quiet', '/OpenLog', "$traceDir/access.pml", '/SaveAs', "$traceDir/access.csv")
+          Import-Csv "$traceDir/access.csv" | Where-Object { $_.Path -like '*TestPublishConcurrent*' } | Export-Csv -NoTypeInformation "$traceDir/publication-access.csv"
+          $events = Import-Csv "$traceDir/publication-access.csv"
+          $events | Where-Object { $_.Result -eq 'SHARING VIOLATION' } | Format-List
+          "Recorded $($events.Count) publication file events."
+          exit 0
+
+      - name: Save fixture file access trace
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: publication-file-access
+          path: |
+            ${{ runner.temp }}/publication-trace/publication-access.csv
+            ${{ runner.temp }}/publication-trace/test-output.txt
