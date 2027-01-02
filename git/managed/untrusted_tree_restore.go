@@ -136,7 +136,7 @@ func worktreeIsIsolated(ctx context.Context, worktree string) (bool, error) {
 			err, strings.TrimSpace(string(out)),
 		)
 	}
-	return sameHooksPath(strings.TrimSpace(string(out)), hooksPath), nil
+	return sameHooksPath(strings.TrimRight(string(out), "\r\n"), hooksPath), nil
 }
 
 // isolationHooksPath returns the empty hooks directory managedEmptyHooksPath
@@ -152,7 +152,7 @@ func isolationHooksPath(ctx context.Context, path string) (string, error) {
 			err, strings.TrimSpace(string(out)),
 		)
 	}
-	commonDir := strings.TrimSpace(string(out))
+	commonDir := strings.TrimRight(string(out), "\r\n")
 	if !filepath.IsAbs(commonDir) {
 		commonDir = filepath.Join(path, commonDir)
 	}

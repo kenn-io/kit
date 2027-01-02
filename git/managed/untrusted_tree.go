@@ -310,7 +310,7 @@ func managedEmptyHooksPath(ctx context.Context, root string) (string, error) {
 			err, strings.TrimSpace(string(out)),
 		)
 	}
-	commonDir := strings.TrimSpace(string(out))
+	commonDir := strings.TrimRight(string(out), "\r\n")
 	if !filepath.IsAbs(commonDir) {
 		commonDir = filepath.Join(root, commonDir)
 	}

@@ -3,17 +3,22 @@ package managedworktree
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/fslink"
 	gitcmd "go.kenn.io/kit/git/cmd"
+	"go.kenn.io/kit/git/internal/shellquote"
 )
 
 func TestDeferredCheckoutRollbackPreservesChanges(t *testing.T) {
@@ -648,4 +653,298 @@ func TestRemovalKeepsSpacesInPath(t *testing.T) {
 	require.NoError(t, err)
 	assert.DirExists(t, path)
 	assert.NoDirExists(t, path+" ")
+}
+
+func TestCanceledWorktreeAddCleansUpLockedPartialWorktree(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		mode           CheckoutMode
+		precreate      bool
+		failureCleanup FailureCleanup
+		wantCleaned    bool
+		wantBranch     bool
+	}{
+		{name: "new branch cleaned up", mode: CheckoutNewBranch, wantCleaned: true, wantBranch: false},
+		{name: "existing branch preserved while worktree cleaned up", mode: CheckoutExistingBranch, precreate: true, wantCleaned: true, wantBranch: true},
+		{name: "deferred cleanup keeps partial worktree", mode: CheckoutNewBranch, failureCleanup: CleanupDeferred, wantCleaned: false, wantBranch: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := initLifecycleRepo(t)
+			if tc.precreate {
+				lifecycleGit(t, root, "branch", "topic")
+			}
+			path := filepath.Join(t.TempDir(), "checkout")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			var registration string
+			result, err := CreateWorktreeOnDisk(ctx, CreateWorktreeOptions{
+				ProjectRoot:    root,
+				Path:           path,
+				Branch:         "topic",
+				Mode:           tc.mode,
+				FailureCleanup: tc.failureCleanup,
+				Runner:         lifecycleTestRunner(t),
+				RunGit: func(ctx context.Context, runner gitcmd.Runner, dir string, args ...string) ([]byte, error) {
+					if len(args) > 1 && args[0] == "worktree" && args[1] == "add" {
+						// Simulate a mid-checkout cancellation that leaves Git's
+						// initializing lock, checkout directory, and branch behind.
+						addArgs := []string{"worktree", "add", "--lock", "--reason", "initializing"}
+						if tc.mode == CheckoutNewBranch {
+							addArgs = append(addArgs, "-b", "topic", path, "HEAD")
+						} else {
+							addArgs = append(addArgs, path, "topic")
+						}
+						lifecycleGit(t, root, addArgs...)
+						registration = filepath.Clean(lifecycleGit(t, path, "rev-parse", "--absolute-git-dir"))
+						cancel()
+						return nil, context.Canceled
+					}
+					stdout, stderr, runErr := runner.Run(ctx, dir, nil, args...)
+					return append(stdout, stderr...), runErr
+				},
+			})
+
+			require.ErrorIs(t, err, context.Canceled)
+			require.NotEmpty(t, registration)
+			if !tc.wantCleaned {
+				require.NotErrorIs(t, err, ErrWorktreeCleanupIncomplete)
+				assert.Equal(t, path, result.Path)
+				assert.DirExists(t, path)
+				assert.DirExists(t, registration)
+				assert.Equal(t, tc.wantBranch, branchExistsInRepo(t, root, "topic"))
+				return
+			}
+
+			require.NotErrorIs(t, err, ErrWorktreeCleanupIncomplete)
+			assert.Empty(t, result.Path)
+			assert.Empty(t, result.Branch)
+			assert.False(t, result.BranchCreated)
+			assert.NoDirExists(t, path)
+			assert.NoDirExists(t, registration)
+			assert.Equal(t, tc.wantBranch, branchExistsInRepo(t, root, "topic"))
+
+			// Retrying with the same path and branch must succeed immediately.
+			retry, retryErr := CreateWorktreeOnDisk(t.Context(), CreateWorktreeOptions{
+				ProjectRoot: root,
+				Path:        path,
+				Branch:      "topic",
+				Mode:        tc.mode,
+				Runner:      lifecycleTestRunner(t),
+			})
+			require.NoError(t, retryErr)
+			assert.Equal(t, path, retry.Path)
+			assert.DirExists(t, path)
+		})
+	}
+}
+
+func TestCanceledWorktreeAddReportsIncompleteForUnownedPath(t *testing.T) {
+	t.Parallel()
+	root := initLifecycleRepo(t)
+	path := filepath.Join(t.TempDir(), "checkout")
+	userFile := filepath.Join(path, "keep.txt")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	result, err := CreateWorktreeOnDisk(ctx, CreateWorktreeOptions{
+		ProjectRoot: root,
+		Path:        path,
+		Branch:      "topic",
+		Runner:      lifecycleTestRunner(t),
+		RunGit: func(ctx context.Context, runner gitcmd.Runner, dir string, args ...string) ([]byte, error) {
+			if len(args) > 1 && args[0] == "worktree" && args[1] == "add" {
+				// Simulate an unowned folder appearing at path without a Git registration.
+				require.NoError(t, os.MkdirAll(path, 0o700))
+				require.NoError(t, os.WriteFile(userFile, []byte("preserve\n"), 0o600))
+				cancel()
+				return nil, context.Canceled
+			}
+			stdout, stderr, runErr := runner.Run(ctx, dir, nil, args...)
+			return append(stdout, stderr...), runErr
+		},
+	})
+
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorIs(t, err, ErrWorktreeCleanupIncomplete)
+	assert.Equal(t, path, result.Path)
+	assert.FileExists(t, userFile)
+}
+
+func TestSetupHookWithBackgroundProcessDoesNotBlock(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell background helper")
+	}
+	executable, err := os.Executable()
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name       string
+		cancelHook bool
+	}{
+		{name: "background child after exit 0", cancelHook: false},
+		{name: "grandchild holding stderr after context cancel", cancelHook: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := initLifecycleRepo(t)
+			path := filepath.Join(t.TempDir(), "checkout")
+			started := make(chan struct{})
+			release := make(chan struct{})
+			var startedOnce sync.Once
+			var helperDone sync.WaitGroup
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				helperDone.Add(1)
+				defer helperDone.Done()
+				startedOnce.Do(func() { close(started) })
+				<-release
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			t.Cleanup(func() {
+				server.Close()
+				helperDone.Wait()
+			})
+			var releaseOnce sync.Once
+			releaseHelper := func() { releaseOnce.Do(func() { close(release) }) }
+			t.Cleanup(releaseHelper)
+
+			script := filepath.Join(root, "bg-hook.sh")
+			// Start the helper inheriting stderr without redirecting it.
+			body := "#!/bin/sh\n" +
+				"KIT_MANAGED_PIPE_HELPER_URL=" + shellquote.Single(server.URL) + " " +
+				shellquote.Single(executable) + " -test.run=^TestLifecycleHookHeldPipeHelper$ &\n"
+			if tc.cancelHook {
+				body += "wait\n"
+			}
+			require.NoError(t, writeExecutableFixtureFile(script, []byte(body)))
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			runner := lifecycleTestRunner(t)
+			done := make(chan error, 1)
+			go func() {
+				_, createErr := CreateWorktreeOnDisk(ctx, CreateWorktreeOptions{
+					ProjectRoot: root,
+					Path:        path,
+					Branch:      "topic",
+					SetupScript: script,
+					Runner:      runner,
+				})
+				done <- createErr
+			}()
+
+			select {
+			case <-started:
+			case <-t.Context().Done():
+				require.FailNow(t, "background helper did not start")
+			}
+
+			if tc.cancelHook {
+				cancel()
+				err := <-done
+				require.ErrorIs(t, err, context.Canceled)
+				assert.NoDirExists(t, path)
+				assert.False(t, branchExistsInRepo(t, root, "topic"))
+			} else {
+				require.NoError(t, <-done)
+				assert.DirExists(t, path)
+			}
+			// Release only after CreateWorktreeOnDisk has already returned,
+			// proving WaitDelay broke the inherited stderr pipe wait.
+			releaseHelper()
+		})
+	}
+}
+
+func TestLifecycleHookHeldPipeHelper(t *testing.T) {
+	url := os.Getenv("KIT_MANAGED_PIPE_HELPER_URL")
+	if url == "" {
+		return
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	_, err = io.Copy(io.Discard, resp.Body)
+	require.NoError(t, errors.Join(err, resp.Body.Close()))
+}
+
+func TestCreateWorktreeInTrailingSpaceFolders(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows drops spaces at the end of a name")
+	}
+
+	t.Run("repository and worktree ending in space", func(t *testing.T) {
+		t.Parallel()
+		base := t.TempDir()
+		seed := initLifecycleRepo(t)
+		root := filepath.Join(base, "Site ")
+		lifecycleGit(t, base, "clone", seed, root)
+
+		hookOut := filepath.Join(base, "hook-out.txt")
+		script := filepath.Join(root, "setup .sh")
+		require.NoError(t, writeExecutableFixtureFile(script, []byte("#!/bin/sh\necho ok > "+shellquote.Single(hookOut)+"\n")))
+
+		wtPath := filepath.Join(base, "checkout ")
+		result, err := CreateWorktreeOnDisk(t.Context(), CreateWorktreeOptions{
+			ProjectRoot: root,
+			Path:        wtPath,
+			Branch:      "topic",
+			Checkout:    CheckoutIsolated,
+			SetupScript: script,
+			Upstream: UpstreamPolicy{
+				Action: UpstreamTrack,
+				Scope:  UpstreamWorktree,
+				Remote: "origin",
+				Ref:    "refs/heads/main",
+			},
+			Runner: lifecycleTestRunner(t),
+		})
+		require.NoError(t, err)
+		assert.Equal(t, wtPath, result.Path)
+		assert.True(t, result.HookRan)
+		assert.DirExists(t, wtPath)
+		assert.FileExists(t, hookOut)
+
+		remaining, err := result.Rollback(t.Context())
+		require.NoError(t, err)
+		assert.Empty(t, remaining)
+		assert.NoDirExists(t, wtPath)
+	})
+
+	t.Run("bare repository ending in space with upstream", func(t *testing.T) {
+		t.Parallel()
+		base := t.TempDir()
+		seed := initLifecycleRepo(t)
+		bare := filepath.Join(base, "bare ")
+		lifecycleGit(t, base, "clone", "--bare", seed, bare)
+		lifecycleGit(t, bare, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+		lifecycleGit(t, bare, "fetch", "origin")
+
+		wtPath := filepath.Join(base, "linked ")
+		result, err := CreateWorktreeOnDisk(t.Context(), CreateWorktreeOptions{
+			ProjectRoot: bare,
+			Path:        wtPath,
+			Branch:      "topic",
+			Upstream: UpstreamPolicy{
+				Action: UpstreamTrack,
+				Scope:  UpstreamRepository,
+				Remote: "origin",
+				Ref:    "refs/heads/main",
+			},
+			Runner: lifecycleTestRunner(t),
+		})
+		require.NoError(t, err)
+		assert.Equal(t, wtPath, result.Path)
+		assert.DirExists(t, wtPath)
+
+		remaining, err := result.Rollback(t.Context())
+		require.NoError(t, err)
+		assert.Empty(t, remaining)
+		assert.NoDirExists(t, wtPath)
+	})
 }

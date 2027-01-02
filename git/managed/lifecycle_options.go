@@ -11,8 +11,12 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/text/unicode/norm"
+
 	"go.kenn.io/kit/fslink"
 	gitcmd "go.kenn.io/kit/git/cmd"
+	"go.kenn.io/kit/git/internal/branchname"
+	"go.kenn.io/kit/internal/removetree"
 )
 
 // CheckoutMode chooses whether creation may acquire a new branch.
@@ -140,7 +144,7 @@ func (e lifecycleExecution) setUpstream(ctx context.Context, root, path string, 
 	if err != nil {
 		return err
 	}
-	if !sameWorktreePath(strings.TrimSpace(string(rootCommon)), strings.TrimSpace(string(pathCommon))) {
+	if !sameWorktreePath(strings.TrimRight(string(rootCommon), "\r\n"), strings.TrimRight(string(pathCommon), "\r\n")) {
 		return fmt.Errorf("%w: worktree belongs to another repository", ErrInvalidWorktreeOptions)
 	}
 	branchOut, err := e.run(ctx, path, "symbolic-ref", "--quiet", "HEAD")
@@ -198,7 +202,7 @@ func (e lifecycleExecution) setUpstream(ctx context.Context, root, path string, 
 	if err != nil {
 		return err
 	}
-	if err := e.validateRoutingOrigins(ctx, path, strings.TrimSpace(string(rootCommon)), strings.TrimSpace(string(registration)), entries); err != nil {
+	if err := e.validateRoutingOrigins(ctx, path, strings.TrimRight(string(rootCommon), "\r\n"), strings.TrimRight(string(registration), "\r\n"), entries); err != nil {
 		return err
 	}
 	inherited := make(map[string]bool)
@@ -236,7 +240,7 @@ func (e lifecycleExecution) setUpstream(ctx context.Context, root, path string, 
 		}
 		if !worktreeConfigEnabled {
 			// Enabling the extension can expose a previously inactive config file.
-			if err := e.validateRoutingOrigins(ctx, path, strings.TrimSpace(string(rootCommon)), strings.TrimSpace(string(registration)), entries); err != nil {
+			if err := e.validateRoutingOrigins(ctx, path, strings.TrimRight(string(rootCommon), "\r\n"), strings.TrimRight(string(registration), "\r\n"), entries); err != nil {
 				return err
 			}
 		}
@@ -402,6 +406,305 @@ func failedWorktreeAdd(ctx context.Context, root, path, branch string, created b
 		result.Branch, result.ownedBranch = "", ""
 	}
 	return result
+}
+
+func existingWorktreeRegistrations(ctx context.Context, root string) (map[string]bool, error) {
+	common, err := lifecycleCommonGitDir(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(filepath.Join(common, "worktrees"))
+	if errors.Is(err, os.ErrNotExist) {
+		return map[string]bool{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	existing := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		existing[entry.Name()] = true
+	}
+	return existing, nil
+}
+
+// cleanupFailedWorktreeAdd removes partial worktree artifacts left by a failed
+// or canceled `git worktree add` when ownership can be proven, and reports
+// ErrWorktreeCleanupIncomplete when leftovers remain unverified or cannot be
+// removed.
+func cleanupFailedWorktreeAdd(
+	ctx context.Context,
+	addRunner gitcmd.Runner,
+	root, path, branch string,
+	mode CheckoutMode,
+	startOID string,
+	nfcExistedBefore bool,
+	policy FailureCleanup,
+	existingRegistrations map[string]bool,
+	cause error,
+) (CreateWorktreeResult, error) {
+	branchCreated := mode == CheckoutNewBranch
+	if policy == CleanupDeferred ||
+		errors.Is(cause, ErrWorktreeDestinationExists) ||
+		errors.Is(cause, ErrBranchAlreadyExists) ||
+		errors.Is(cause, ErrBranchInUse) {
+		return failedWorktreeAdd(ctx, root, path, branch, branchCreated), cause
+	}
+
+	// Cleanup must outlive a canceled caller so interrupted `git worktree add`
+	// runs do not leave locked half-filled checkouts blocking retries.
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), worktreeRemovalTimeout)
+	defer cancel()
+	cleanupCtx = withLifecycleExecution(cleanupCtx, addRunner, lifecycleGitRunner(ctx), lifecycleHookRunner(ctx))
+
+	pathInfo, pathStatErr := os.Lstat(path)
+	if pathStatErr != nil && !errors.Is(pathStatErr, os.ErrNotExist) {
+		return failedWorktreeAdd(cleanupCtx, root, path, branch, branchCreated),
+			errors.Join(cause, ErrWorktreeCleanupIncomplete, pathStatErr)
+	}
+	pathExists := pathStatErr == nil
+
+	regPath, regName, regGitdir, regFound, regErr := findWorktreeRegistrationForPath(cleanupCtx, root, path)
+	if regErr != nil {
+		return failedWorktreeAdd(cleanupCtx, root, path, branch, branchCreated),
+			errors.Join(cause, ErrWorktreeCleanupIncomplete, regErr)
+	}
+
+	observedBranch := branch
+	branchExists := false
+	if branchCreated && branch != "" {
+		var branchErr error
+		observedBranch, branchExists, branchErr = findCreatedBranchAfterFailedAdd(cleanupCtx, root, branch, nfcExistedBefore)
+		if branchErr != nil {
+			return failedWorktreeAdd(cleanupCtx, root, path, branch, branchCreated),
+				errors.Join(cause, ErrWorktreeCleanupIncomplete, branchErr)
+		}
+	}
+
+	if !pathExists && !regFound && !branchExists {
+		return CreateWorktreeResult{}, cause
+	}
+
+	if !regFound || existingRegistrations[regName] {
+		return failedWorktreeAddSnapshot(cleanupCtx, root, path, observedBranch, branchCreated, pathExists, branchExists),
+			errors.Join(cause, ErrWorktreeCleanupIncomplete)
+	}
+
+	owned, hasGitFile, verifyErr := verifyFailedAddOwnership(
+		cleanupCtx, root, path, pathInfo, pathExists, regPath, mode, observedBranch, startOID, nfcExistedBefore,
+	)
+	if verifyErr != nil || !owned {
+		return failedWorktreeAddSnapshot(cleanupCtx, root, path, observedBranch, branchCreated, pathExists, branchExists),
+			errors.Join(cause, ErrWorktreeCleanupIncomplete, verifyErr)
+	}
+
+	var cleanupErrs []error
+	if pathExists && !hasGitFile {
+		// Proven empty directory created by Git before writing .git.
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			cleanupErrs = append(cleanupErrs, err)
+		}
+	} else if pathExists {
+		if err := removetree.MakeWritable(path); err != nil {
+			cleanupErrs = append(cleanupErrs, fmt.Errorf("prepare partial worktree for removal: %w", err))
+		}
+	}
+
+	removeTarget := path
+	if !pathExists || !hasGitFile {
+		if regGitdir != "" && filepath.Base(regGitdir) == ".git" {
+			removeTarget = filepath.Dir(regGitdir)
+		} else {
+			removeTarget = canonicalizePath(path)
+		}
+	}
+	// Interrupted adds leave Git's "initializing" lock; force twice removes it.
+	if out, err := runLifecycleGitWithRunner(cleanupCtx, addRunner, root, "worktree", "remove", "--force", "--force", "--", removeTarget); err != nil {
+		cleanupErrs = append(cleanupErrs, classifyWorktreeGitError(out, err))
+	}
+
+	_, pathAfterErr := os.Lstat(path)
+	pathGone := errors.Is(pathAfterErr, os.ErrNotExist)
+	if !pathGone && pathAfterErr != nil {
+		cleanupErrs = append(cleanupErrs, pathAfterErr)
+	}
+	_, regAfterErr := os.Lstat(regPath)
+	regGone := errors.Is(regAfterErr, os.ErrNotExist)
+	if !regGone && regAfterErr != nil {
+		cleanupErrs = append(cleanupErrs, regAfterErr)
+	}
+
+	branchGone := !branchExists
+	if pathGone && regGone && branchCreated && branchExists {
+		if err := removeBranch(cleanupCtx, root, BranchRemoval{Name: observedBranch, ExpectedOID: startOID, Force: true}); err != nil {
+			exists, inspectErr := localBranchExists(cleanupCtx, root, observedBranch)
+			if inspectErr != nil || exists {
+				cleanupErrs = append(cleanupErrs, errors.Join(err, inspectErr))
+			} else {
+				branchGone = true
+			}
+		} else {
+			branchGone = true
+		}
+	}
+
+	if pathGone && regGone && branchGone {
+		return CreateWorktreeResult{}, cause
+	}
+	return failedWorktreeAddSnapshot(cleanupCtx, root, path, observedBranch, branchCreated, !pathGone, !branchGone),
+		errors.Join(cause, ErrWorktreeCleanupIncomplete, errors.Join(cleanupErrs...))
+}
+
+func failedWorktreeAddSnapshot(ctx context.Context, root, path, branch string, branchCreated, pathExists, branchExists bool) CreateWorktreeResult {
+	result := creationResult(ctx, root, path, branch, branchCreated)
+	if !pathExists {
+		result.Path, result.ownedPath = "", ""
+	}
+	if branchCreated {
+		if !branchExists {
+			result.Branch, result.ownedBranch, result.BranchCreated, result.ownedBranchCreated = "", "", false, false
+		}
+	} else if !pathExists {
+		result.Branch, result.ownedBranch = "", ""
+	}
+	return result
+}
+
+func findCreatedBranchAfterFailedAdd(ctx context.Context, root, branch string, nfcExistedBefore bool) (string, bool, error) {
+	exists, err := localBranchExists(ctx, root, branch)
+	if err != nil {
+		return "", false, err
+	}
+	if exists {
+		return branch, true, nil
+	}
+	nfc := norm.NFC.String(branch)
+	if nfc != branch && !nfcExistedBefore && branchname.PrecomposeUnicode(ctx, root, runLifecycleGit) {
+		nfcExists, err := branchname.ExactLocalExists(ctx, root, nfc, runLifecycleGit)
+		if err != nil {
+			return "", false, err
+		}
+		if nfcExists {
+			return nfc, true, nil
+		}
+	}
+	return branch, false, nil
+}
+
+func findWorktreeRegistrationForPath(ctx context.Context, root, path string) (regPath, regName, gitdirTarget string, found bool, err error) {
+	common, err := lifecycleCommonGitDir(ctx, root)
+	if err != nil {
+		return "", "", "", false, err
+	}
+	entries, err := os.ReadDir(filepath.Join(common, "worktrees"))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", "", "", false, nil
+	}
+	if err != nil {
+		return "", "", "", false, err
+	}
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return "", "", "", false, err
+		}
+		if !entry.IsDir() {
+			continue
+		}
+		candidate := filepath.Join(common, "worktrees", entry.Name())
+		data, readErr := fslink.ReadFile(filepath.Join(candidate, "gitdir"))
+		if errors.Is(readErr, os.ErrNotExist) {
+			continue
+		}
+		if readErr != nil {
+			return "", "", "", false, readErr
+		}
+		target := strings.TrimRight(string(data), "\r\n")
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(candidate, target)
+		}
+		if filepath.Base(target) == ".git" && sameWorktreePath(filepath.Dir(target), path) {
+			return candidate, entry.Name(), target, true, nil
+		}
+	}
+	return "", "", "", false, nil
+}
+
+func verifyFailedAddOwnership(
+	ctx context.Context,
+	root, path string,
+	pathInfo os.FileInfo,
+	pathExists bool,
+	regPath string,
+	mode CheckoutMode,
+	branch, startOID string,
+	nfcExistedBefore bool,
+) (owned bool, hasGitFile bool, err error) {
+	if pathWithinRoot(canonicalizePath(path), regPath) || pathWithinRootByIdentity(path, regPath) {
+		return false, false, nil
+	}
+	headData, headErr := fslink.ReadFile(filepath.Join(regPath, "HEAD"))
+	if headErr != nil && !errors.Is(headErr, os.ErrNotExist) {
+		return false, false, headErr
+	}
+	headLine := strings.TrimRight(string(headData), "\r\n")
+	if !failedAddHeadMatches(ctx, root, regPath, headLine, mode, branch, startOID, nfcExistedBefore) {
+		return false, false, nil
+	}
+	if !pathExists {
+		return true, false, nil
+	}
+	if pathInfo == nil || !pathInfo.IsDir() {
+		return false, false, nil
+	}
+	dotGit := filepath.Join(path, ".git")
+	dotGitInfo, dotGitErr := os.Lstat(dotGit)
+	if errors.Is(dotGitErr, os.ErrNotExist) {
+		entries, readErr := os.ReadDir(path)
+		if readErr != nil {
+			return false, false, readErr
+		}
+		return len(entries) == 0, false, nil
+	}
+	if dotGitErr != nil {
+		return false, false, dotGitErr
+	}
+	if !dotGitInfo.Mode().IsRegular() {
+		return false, false, nil
+	}
+	data, readErr := fslink.ReadFile(dotGit)
+	if readErr != nil {
+		return false, false, readErr
+	}
+	target, ok := strings.CutPrefix(strings.TrimRight(string(data), "\r\n"), "gitdir:")
+	if !ok {
+		return false, false, nil
+	}
+	target = strings.TrimLeft(target, " \t")
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(path, target)
+	}
+	if !sameWorktreePath(target, regPath) {
+		return false, false, nil
+	}
+	return true, true, nil
+}
+
+func failedAddHeadMatches(ctx context.Context, root, regPath, headLine string, mode CheckoutMode, branch, startOID string, nfcExistedBefore bool) bool {
+	if headLine == "" {
+		locked, err := fslink.ReadFile(filepath.Join(regPath, "locked"))
+		return err == nil && strings.TrimSpace(string(locked)) == "initializing"
+	}
+	if ref, ok := strings.CutPrefix(headLine, "ref: "); ok {
+		if mode == CheckoutDetached || !strings.HasPrefix(ref, "refs/heads/") {
+			return false
+		}
+		headBranch := strings.TrimPrefix(ref, "refs/heads/")
+		if headBranch == branch {
+			return true
+		}
+		return canAdoptPrecomposedBranch(ctx, root, headBranch, branch, mode == CheckoutNewBranch, nfcExistedBefore)
+	}
+	// Git initializes <regPath>/HEAD to the commit OID before attaching a branch.
+	return strings.EqualFold(strings.TrimSpace(headLine), startOID)
 }
 
 func (r CreateWorktreeResult) creationFailure(ctx context.Context, policy FailureCleanup, cause error) (CreateWorktreeResult, error) {
@@ -594,7 +897,7 @@ func removalRegistration(ctx context.Context, root, path string) (string, error)
 		if err != nil {
 			return "", err
 		}
-		target := strings.TrimSpace(string(data))
+		target := strings.TrimRight(string(data), "\r\n")
 		if !filepath.IsAbs(target) {
 			target = filepath.Join(registration, target)
 		}

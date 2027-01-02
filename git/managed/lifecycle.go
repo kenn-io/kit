@@ -350,9 +350,17 @@ func createWorktreeOnDisk(ctx context.Context, opts CreateWorktreeOptions, prepa
 			}
 		}
 	}
+	existingRegs, err := existingWorktreeRegistrations(ctx, root)
+	if err != nil {
+		return CreateWorktreeResult{}, err
+	}
 	out, addErr := runLifecycleGitWithRunner(ctx, addRunner, root, args...)
 	if addErr != nil && !gitcmd.IsExitCode(addErr, 0) {
-		return failedWorktreeAdd(ctx, root, path, branch, mode == CheckoutNewBranch), classifyWorktreeGitError(out, addErr)
+		return cleanupFailedWorktreeAdd(
+			ctx, addRunner, root, path, branch, mode, startOID,
+			nfcExistedBefore, opts.FailureCleanup, existingRegs,
+			classifyWorktreeGitError(out, addErr),
+		)
 	}
 	// Git has acquired the checkout. Caller cancellation must not prevent us
 	// from recording the evidence needed to honor the cleanup policy.
@@ -550,7 +558,7 @@ func worktreeIndexAbsent(ctx context.Context, path string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("locate deferred worktree index: %w", err)
 	}
-	_, err = os.Lstat(strings.TrimSpace(string(out)))
+	_, err = os.Lstat(strings.TrimRight(string(out), "\r\n"))
 	if errors.Is(err, os.ErrNotExist) {
 		return true, nil
 	}
@@ -1146,7 +1154,7 @@ func lifecycleCommonGitDir(ctx context.Context, path string) (string, error) {
 			err, strings.TrimSpace(string(out)),
 		)
 	}
-	common := strings.TrimSpace(string(out))
+	common := strings.TrimRight(string(out), "\r\n")
 	if !filepath.IsAbs(common) {
 		common = filepath.Join(path, common)
 	}
@@ -1200,11 +1208,10 @@ func validateBranchName(
 // symlink inside the project cannot smuggle in a script that lives outside
 // it. An empty raw path means no hook and resolves to "".
 func resolveHookScript(projectRoot, raw string) (string, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
+	if strings.TrimSpace(raw) == "" {
 		return "", nil
 	}
-	resolved := trimmed
+	resolved := raw
 	if !filepath.IsAbs(resolved) {
 		resolved = filepath.Join(projectRoot, resolved)
 	}
@@ -1444,6 +1451,8 @@ func runLifecycleHook(
 	return executeLifecycleHook(ctx, lifecycleHookRunner(ctx), script, projectRoot, worktreePath, branch, worktreeName, environmentPrefix)
 }
 
+const defaultHookWaitDelay = time.Second
+
 func executeLifecycleHook(
 	ctx context.Context, run HookRunner,
 	script, projectRoot, worktreePath, branch, worktreeName, environmentPrefix string,
@@ -1475,9 +1484,15 @@ func executeLifecycleHook(
 		cmd := consolewindow.CommandContext(ctx, command.Script)
 		cmd.Dir = command.Dir
 		cmd.Env = command.Env
-		cmd.Stdout = command.Stdout
+		// Leave Stdout nil (os.DevNull) so background children do not hold a
+		// stdout pipe open, and bound stderr draining with WaitDelay.
 		cmd.Stderr = command.Stderr
+		cmd.WaitDelay = defaultHookWaitDelay
 		err = cmd.Run()
+		if ctx.Err() == nil && errors.Is(err, exec.ErrWaitDelay) &&
+			cmd.ProcessState != nil && cmd.ProcessState.Success() {
+			err = nil
+		}
 	}
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
