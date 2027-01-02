@@ -272,6 +272,11 @@ func processHasExited(pid int) bool {
 
 func linuxProcessHasExited(procRoot string, pid int) bool {
 	exited, _, err := readLinuxProcessStat(procRoot, pid)
+	if linuxProcessExited(err) {
+		// The process may have been reaped since signal 0, but hidepid
+		// can also hide a live process. Confirm that the PID is gone.
+		return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+	}
 	return err == nil && exited
 }
 
@@ -298,6 +303,7 @@ func parseLinuxProcessStat(stat []byte) (exited bool, startTicks string, err err
 		return false, "", errors.New("linux process stat has an invalid start time")
 	}
 	// A terminal main thread can still have working threads in its process.
-	exited = (fields[0] == "Z" || fields[0] == "X") && fields[17] == "1"
+	// During reaping, the last thread can already be off the thread list.
+	exited = (fields[0] == "Z" || fields[0] == "X") && (fields[17] == "1" || fields[17] == "0")
 	return exited, strconv.FormatUint(value, 10), nil
 }

@@ -65,6 +65,7 @@ func TestLinuxProcessHasExited(t *testing.T) {
 	}{
 		{"zombie", "Z", "1", true},
 		{"dead", "X", "1", true},
+		{"being reaped", "X", "0", true},
 		{"zombie leader with worker", "Z", "2", false},
 		{"running", "R", "1", false},
 	}

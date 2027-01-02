@@ -14,6 +14,8 @@ import (
 func TestProcessAliveRejectsUnreapedChild(t *testing.T) {
 	cmd, stdin := startLivePIDHelper(t)
 	require.True(t, ProcessAlive(cmd.Process.Pid))
+	// A missing stat file alone doesn't prove the process exited.
+	assert.False(t, linuxProcessHasExited(t.TempDir(), cmd.Process.Pid))
 	rec := RuntimeRecord{PID: cmd.Process.Pid, Address: "127.0.0.1:7474"}
 	store := RuntimeStore{Dir: t.TempDir()}
 	_, err := store.Write(rec)
@@ -34,4 +36,6 @@ func TestProcessAliveRejectsUnreapedChild(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, removed)
 	require.NoError(t, cmd.Wait())
+	// Model reaping between the successful signal and the stat read.
+	assert.True(t, processHasExited(cmd.Process.Pid))
 }
