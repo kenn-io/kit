@@ -18,6 +18,9 @@
 - Local retries verify bytes and repeat file and ancestor directory sync.
   Preserve atomicfile's supported-platform semantics and no-copy behavior.
   Delete retries sync the parent even when the entry is already absent.
+- Local publication compares identity using handle-derived metadata. On
+  Windows, comparing path-derived metadata with os.SameFile opens an unshared
+  handle that can block another publisher's verification open.
 - Local roots and their ancestors are caller-owned, stable directories.
   Local revisions are unsupported; do not invent file identity guarantees.
 - Local key components beginning with `.objectstore-` are reserved
