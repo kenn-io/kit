@@ -231,14 +231,12 @@ func (c *Client) postBatch(ctx context.Context, inputs []encoded) ([][]float32, 
 		return c.post(ctx, inputs)
 	}
 	vectors, err := retryCall(ctx, c.retry, len(inputs) > 1, send)
-	_, isRecoveryError := errors.AsType[*recoveryError](err)
-	if !isRecoveryError && errors.Is(err, ErrInvalidVector) {
+	if errors.Is(err, ErrInvalidVector) {
 		if probeErr := c.checkModel(ctx, inputs[0].role, err); probeErr != nil {
 			return nil, probeErr
 		}
 		vectors, err = retryCall(ctx, c.retry, len(inputs) > 1, send)
-		_, isRecoveryError = errors.AsType[*recoveryError](err)
-		if !isRecoveryError && ctx.Err() == nil && errors.Is(err, ErrInvalidVector) {
+		if ctx.Err() == nil && errors.Is(err, ErrInvalidVector) {
 			if api, ok := errors.AsType[*APIError](err); ok {
 				api.Reason = ReasonInputFailed
 				return nil, err
@@ -249,6 +247,7 @@ func (c *Client) postBatch(ctx context.Context, inputs []encoded) ([][]float32, 
 	if errors.Is(err, errBatchLowered) {
 		return c.splitBatch(ctx, inputs, limit)
 	}
+	_, isRecoveryError := errors.AsType[*recoveryError](err)
 	_, requestLimited := errors.AsType[*requestLimitError](err)
 	apiErr, isAPIError := errors.AsType[*APIError](err)
 	splitRefusal := !isRecoveryError && isAPIError && (requestLimited || apiErr.StatusCode == http.StatusRequestEntityTooLarge || c.api == embedconfig.APIVertex && apiErr.Reason == ReasonInputTooLong)
@@ -404,14 +403,22 @@ func (c *Client) post(ctx context.Context, inputs []encoded) ([][]float32, error
 		return nil, err
 	}
 	payload, err := c.postJSON(ctx, c.endpoint, body)
-	if err != nil {
-		return nil, err
-	}
 	var vectors [][]float32
 	var problems []error
-	if c.api == embedconfig.APIVertex {
+	switch {
+	case c.ollamaRecovery && errors.Is(err, ErrInvalidVector):
+		// A serialization failure gives no index, so recover the whole request.
+		vectors = make([][]float32, len(texts))
+		problems = make([]error, len(texts))
+		for i := range texts {
+			problems[i] = &VectorError{Index: i, Err: err}
+		}
+		err = nil
+	case err != nil:
+		return nil, err
+	case c.api == embedconfig.APIVertex:
 		vectors, problems, err = c.classifyVertex(payload, len(texts))
-	} else {
+	default:
 		vectors, problems, err = c.classify(payload, len(texts))
 	}
 	if err != nil {

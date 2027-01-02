@@ -56,7 +56,7 @@ func retryCall[T any](ctx context.Context, r Retry, splitTimeout bool, call func
 			return value, nil
 		}
 		if apiErr, ok := errors.AsType[*APIError](err); ok {
-			if !apiErr.Retryable() || errors.Is(err, ErrInvalidVector) {
+			if !apiErr.Retryable() {
 				return zero, backoff.Permanent(err)
 			}
 			_, localBusy := errors.AsType[*kennembedBusyError](err)

@@ -84,9 +84,10 @@
 // transport failures.
 // VectorError names the input whose vector failed validation, and matches
 // ErrInvalidVector. If a request returns an invalid vector or the server
-// reports a non-finite JSON value in a 500, the client tries a fixed sentence.
-// If that succeeds, it resends only the failed request once. A second invalid
-// result gives an APIError with ReasonInputFailed, so callers can isolate
+// reports a non-finite JSON value in a 500, the client tries a fixed sentence
+// after configured retries and optional Ollama recovery.
+// If that succeeds, it resends only the failed request with the same retry policy.
+// A second invalid result gives an APIError with ReasonInputFailed, so callers can isolate
 // the bad input without skipping documents when the model itself fails.
 //
 // Embed and EmbedTexts apply the role prefix and suffix to raw content.

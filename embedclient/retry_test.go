@@ -386,23 +386,6 @@ func TestInvalidVectorRetryAfterSplit(t *testing.T) {
 	assert.Equal(t, [][]float32{{1, 0}, {0, 1}}, got)
 }
 
-func TestInvalidVectorRetryBeforeBackoff(t *testing.T) {
-	var calls atomic.Int32
-	client := retryClient(t, embedclient.Retry{MaxAttempts: 3, InitialBackoff: time.Millisecond}, func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		if readBody(t, r)["input"].([]any)[0] == "alpha" {
-			http.Error(w, "json: unsupported value: NaN", http.StatusInternalServerError)
-			return
-		}
-		_, _ = io.WriteString(w, `{"data":[{"embedding":[1,0]}]}`)
-	})
-	_, err := client.Embed(t.Context(), oneText())
-	var api *embedclient.APIError
-	require.ErrorAs(t, err, &api)
-	assert.True(t, api.InputRejected())
-	assert.Equal(t, int32(3), calls.Load())
-}
-
 func TestInvalidVectorRetryBackpressure(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		calls := 0
@@ -451,38 +434,61 @@ func TestInvalidVectorRetrySplitsRefusedResend(t *testing.T) {
 	assert.Equal(t, int32(5), calls.Load())
 }
 
-func TestInvalidVectorRetryRecoveryFailure(t *testing.T) {
-	var calls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v1/embeddings":
-			switch calls.Add(1) {
-			case 1:
-				http.Error(w, "json: unsupported value: NaN", http.StatusInternalServerError)
-			case 2:
-				_, _ = io.WriteString(w, `{"data":[{"embedding":[1,0]}]}`)
-			default:
-				_, _ = io.WriteString(w, `{"data":[{"embedding":[0,0]}]}`)
-			}
-		case "/api/ps":
-			_, _ = io.WriteString(w, `{"models":[]}`)
-		case "/api/embed":
-			if readBody(t, r)["options"] != nil {
-				http.Error(w, "CPU failed", http.StatusServiceUnavailable)
+func TestInvalidVectorRetryRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		primary500 bool
+		cpuStatus  int
+	}{
+		{"CPU recovers NaN", true, 200},
+		{"CPU returns zero twice", false, 200},
+		{"CPU unavailable on resend", false, 503},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var cpuCalls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/embeddings":
+					if readBody(t, r)["input"].([]any)[0] != "alpha" {
+						_, _ = io.WriteString(w, `{"data":[{"embedding":[1,0]}]}`)
+					} else if tc.primary500 {
+						http.Error(w, "json: unsupported value: NaN", http.StatusInternalServerError)
+					} else {
+						_, _ = io.WriteString(w, `{"data":[{"embedding":[0,0]}]}`)
+					}
+				case "/api/ps":
+					_, _ = io.WriteString(w, `{"models":[]}`)
+				case "/api/embed":
+					if readBody(t, r)["options"] != nil {
+						if cpuCalls.Add(1) == 2 && tc.cpuStatus == 503 {
+							http.Error(w, "CPU failed", http.StatusServiceUnavailable)
+							return
+						}
+						if tc.primary500 {
+							_, _ = io.WriteString(w, `{"embeddings":[[0,1]]}`)
+							return
+						}
+					}
+					_, _ = io.WriteString(w, `{"embeddings":[[0,0]]}`)
+				}
+			}))
+			t.Cleanup(srv.Close)
+			client, err := embedclient.New(embedclient.Options{
+				Model: unitModel(), Deployment: embedconfig.Deployment{BaseURL: srv.URL + "/v1"},
+				OllamaMetalRecovery: true,
+			})
+			require.NoError(t, err)
+			got, err := client.Embed(t.Context(), oneText())
+			if tc.primary500 {
+				require.NoError(t, err)
+				assert.Equal(t, [][]float32{{0, 1}}, got)
 				return
 			}
-			_, _ = io.WriteString(w, `{"embeddings":[[0,0]]}`)
-		}
-	}))
-	t.Cleanup(srv.Close)
-	client, err := embedclient.New(embedclient.Options{
-		Model: unitModel(), Deployment: embedconfig.Deployment{BaseURL: srv.URL + "/v1"},
-		OllamaMetalRecovery: true,
-	})
-	require.NoError(t, err)
-	_, err = client.Embed(t.Context(), oneText())
-	var api *embedclient.APIError
-	require.ErrorAs(t, err, &api)
-	assert.Equal(t, http.StatusServiceUnavailable, api.StatusCode)
-	assert.False(t, api.InputRejected())
+			var api *embedclient.APIError
+			require.ErrorAs(t, err, &api)
+			assert.Equal(t, tc.cpuStatus, api.StatusCode)
+			assert.Equal(t, tc.cpuStatus == 200, api.InputRejected())
+			assert.Equal(t, int32(2), cpuCalls.Load())
+		})
+	}
 }
