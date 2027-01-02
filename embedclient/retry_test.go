@@ -267,3 +267,121 @@ func TestKennembedBackpressure(t *testing.T) {
 		})
 	}
 }
+
+func TestInvalidVectorRetry(t *testing.T) {
+	type response struct {
+		status int
+		body   string
+	}
+	ok := response{200, `{"data":[{"embedding":[1,0]}]}`}
+	zero := response{200, `{"data":[{"embedding":[0,0]}]}`}
+	invalid := response{500, "json: unsupported value: NaN"}
+	for _, tc := range []struct {
+		name         string
+		input, probe response
+		calls        int32
+		status       int
+	}{
+		{"zero", zero, ok, 3, 200},
+		{"NaN", invalid, ok, 3, 500},
+		{"positive infinity", response{500, `{"error":"json: unsupported value: +Inf"}`}, ok, 3, 500},
+		{"negative infinity", response{500, "json: unsupported value: -Inf"}, ok, 3, 500},
+		{"broken model", invalid, zero, 2, 500},
+		{"broken 500", invalid, invalid, 2, 500},
+		{"rate limited", zero, response{429, ""}, 2, 429},
+		{"plain 500", response{500, "internal error"}, ok, 1, 500},
+		{"oversized 500", response{500, invalid.body + strings.Repeat(" ", 4096)}, ok, 1, 500},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			client := retryClient(t, embedclient.Retry{}, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				reply := tc.input
+				if readBody(t, r)["input"].([]any)[0] != "alpha" {
+					reply = tc.probe
+				}
+				if reply.status == 429 {
+					w.Header().Set("Retry-After", "7")
+				}
+				w.WriteHeader(reply.status)
+				_, _ = io.WriteString(w, reply.body)
+			})
+			_, err := client.Embed(t.Context(), oneText())
+			assert.Equal(t, tc.calls, calls.Load())
+			var api *embedclient.APIError
+			require.ErrorAs(t, err, &api)
+			assert.Equal(t, tc.status, api.StatusCode)
+			assert.Equal(t, tc.calls == 3, api.InputRejected())
+			assert.Equal(t, tc.calls != 3, api.Retryable())
+			if tc.calls == 3 {
+				assert.Equal(t, embedclient.ReasonInputFailed, api.Reason)
+				assert.ErrorIs(t, err, embedclient.ErrInvalidVector)
+			}
+			if tc.status == 429 {
+				assert.Equal(t, 7*time.Second, api.RetryAfter)
+			}
+		})
+	}
+}
+
+func TestInvalidVectorRetryCancellation(t *testing.T) {
+	for name, cancelOn := range map[string]int{"probe": 2, "resend": 3} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			calls := 0
+			client, err := embedclient.New(embedclient.Options{
+				Model: unitModel(), Deployment: embedconfig.Deployment{BaseURL: "http://127.0.0.1:1"},
+				HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					defer r.Body.Close()
+					calls++
+					if calls == cancelOn {
+						cancel()
+						return nil, r.Context().Err()
+					}
+					body := `{"data":[{"embedding":[0,0]}]}`
+					if calls == 2 {
+						body = `{"data":[{"embedding":[1,0]}]}`
+					}
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+				})},
+			})
+			require.NoError(t, err)
+			_, err = client.Embed(ctx, oneText())
+			assert.Equal(t, cancelOn, calls)
+			require.ErrorIs(t, err, context.Canceled)
+			var api *embedclient.APIError
+			assert.NotErrorAs(t, err, &api)
+		})
+	}
+}
+
+func TestInvalidVectorRetryAfterSplit(t *testing.T) {
+	var calls atomic.Int32
+	client := newClient(t, unitModel(), embedconfig.Roles{}, embedconfig.Batch{Items: 4}, func(w http.ResponseWriter, r *http.Request) {
+		input := readBody(t, r)["input"].([]any)
+		switch calls.Add(1) {
+		case 1:
+			assert.Len(t, input, 4)
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			return
+		case 2:
+			assert.Equal(t, []any{"a", "b"}, input)
+		case 3:
+			assert.Equal(t, []any{"c", "d"}, input)
+			_, _ = io.WriteString(w, `{"data":[{"index":0,"embedding":[1,0]},{"index":1,"embedding":[0,0]}]}`)
+			return
+		case 4:
+			assert.Len(t, input, 1)
+			_, _ = io.WriteString(w, `{"data":[{"embedding":[1,0]}]}`)
+			return
+		case 5:
+			assert.Equal(t, []any{"c", "d"}, input)
+		}
+		_, _ = io.WriteString(w, `{"data":[{"index":0,"embedding":[1,0]},{"index":1,"embedding":[0,1]}]}`)
+	})
+	got, err := client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"a", "b", "c", "d"})
+	require.NoError(t, err)
+	assert.Equal(t, int32(5), calls.Load())
+	assert.Equal(t, [][]float32{{1, 0}, {0, 1}, {1, 0}, {0, 1}}, got)
+}

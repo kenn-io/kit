@@ -83,7 +83,11 @@
 // request timed out" for a timeout and "embed request failed" for other
 // transport failures.
 // VectorError names the input whose vector failed validation, and matches
-// ErrInvalidVector.
+// ErrInvalidVector. If a request returns an invalid vector or the server
+// reports a non-finite JSON value in a 500, the client tries a fixed sentence.
+// If that succeeds, it resends only the failed request once. A second invalid
+// result gives an APIError with ReasonInputFailed, so callers can isolate
+// the bad input without skipping documents when the model itself fails.
 //
 // Embed and EmbedTexts apply the role prefix and suffix to raw content.
 // EncodeFunc sends its strings unchanged, so text from embedfit.Prepared is

@@ -234,6 +234,9 @@ func (c *Client) postBatch(ctx context.Context, inputs []encoded) ([][]float32, 
 		return c.splitBatch(ctx, inputs, limit)
 	}
 	_, isRecoveryError := errors.AsType[*recoveryError](err)
+	if !isRecoveryError && errors.Is(err, ErrInvalidVector) && ctx.Err() == nil {
+		return c.retryInvalid(ctx, inputs, err)
+	}
 	_, requestLimited := errors.AsType[*requestLimitError](err)
 	apiErr, isAPIError := errors.AsType[*APIError](err)
 	splitRefusal := !isRecoveryError && isAPIError && (requestLimited || apiErr.StatusCode == http.StatusRequestEntityTooLarge || c.api == embedconfig.APIVertex && apiErr.Reason == ReasonInputTooLong)
@@ -245,6 +248,29 @@ func (c *Client) postBatch(ctx context.Context, inputs []encoded) ([][]float32, 
 		return vectors, publicError(err)
 	}
 	return c.splitBatch(ctx, inputs, len(inputs)/2)
+}
+
+// Retry only the failed request, and only if the model can still embed
+// an ordinary sentence. A broken model must not make callers skip documents.
+func (c *Client) retryInvalid(ctx context.Context, inputs []encoded, cause error) ([][]float32, error) {
+	health := encoded{role: inputs[0].role, text: "The quick brown fox jumps over the lazy dog."}
+	if _, err := c.post(ctx, []encoded{health}); errors.Is(err, ErrInvalidVector) {
+		return nil, cause
+	} else if err != nil {
+		return nil, publicError(err)
+	}
+	vectors, err := c.post(ctx, inputs)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if !errors.Is(err, ErrInvalidVector) {
+		return vectors, publicError(err)
+	}
+	if api, ok := errors.AsType[*APIError](err); ok {
+		api.Reason = ReasonInputFailed
+		return nil, err
+	}
+	return nil, errors.Join(&APIError{StatusCode: http.StatusOK, Reason: ReasonInputFailed}, err)
 }
 
 // splitBatch posts inputs[:middle] and then inputs[middle:], each through

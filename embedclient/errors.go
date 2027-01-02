@@ -17,7 +17,8 @@ import (
 
 // ErrInvalidVector reports that the provider returned a vector that failed
 // validation: wrong width, a null or non-finite component, or a zero norm.
-// A *VectorError carries the input it belongs to.
+// A *VectorError identifies the input when the provider returned a vector.
+// A provider that failed to serialize a non-finite value may only report a 500.
 var ErrInvalidVector = errors.New("embed vector is invalid")
 
 // ErrResponseTooLarge reports a response body above Transport.MaxResponseBytes.
@@ -87,6 +88,9 @@ const (
 	ReasonUnsupportedContent
 	// ReasonQuotaExhausted is a 429 reporting a spent balance or daily quota.
 	ReasonQuotaExhausted
+	// ReasonInputFailed is an input that got an invalid vector twice while the
+	// model embedded an ordinary sentence.
+	ReasonInputFailed
 )
 
 func (r Reason) String() string {
@@ -105,6 +109,8 @@ func (r Reason) String() string {
 		return "quota exhausted"
 	case ReasonUnsupportedContent:
 		return "unsupported content"
+	case ReasonInputFailed:
+		return "input could not be embedded"
 	case ReasonUnavailable:
 		return "unavailable"
 	default:
@@ -112,8 +118,9 @@ func (r Reason) String() string {
 	}
 }
 
-// APIError is a non-2xx embedding response. Reason classifies it; the
-// provider body is read only to classify and is never kept or echoed.
+// APIError reports a non-2xx response or a repeated invalid vector on success.
+// StatusCode records the actual HTTP status. The provider body is read only
+// to classify the error and is never kept or echoed.
 // Message holds guidance for selected errors from a Kit service.
 type APIError struct {
 	StatusCode int
@@ -155,12 +162,10 @@ func (e *APIError) Is(target error) bool {
 	return target == embedmodel.ErrUnsupportedContent && e.Reason == ReasonUnsupportedContent
 }
 
-// InputRejected reports that the endpoint refused this input itself: it is
-// too long or refused by policy. The same input will fail again, and other
-// inputs may succeed. A 400 Kit cannot attribute to the input is not an input
-// rejection.
+// InputRejected reports a length or policy refusal, or repeated invalid
+// vectors for this input while the model can embed other text.
 func (e *APIError) InputRejected() bool {
-	return e.Reason == ReasonInputTooLong || e.Reason == ReasonContentPolicy
+	return e.Reason == ReasonInputTooLong || e.Reason == ReasonContentPolicy || e.Reason == ReasonInputFailed
 }
 
 // CredentialsRejected reports that the key or the permission was refused.
@@ -215,6 +220,10 @@ func newAPIError(resp *http.Response, api embedconfig.API) error {
 	}
 	if complete && (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) && err.Reason == ReasonUnknown && requestLimit(message) {
 		return &requestLimitError{err: err}
+	}
+	if complete && resp.StatusCode == http.StatusInternalServerError && containsAny(string(body), "json: unsupported value: NaN", "json: unsupported value: +Inf", "json: unsupported value: -Inf") {
+		// Ollama before 0.30 fails the whole request when one vector is not finite.
+		return errors.Join(err, ErrInvalidVector)
 	}
 	return err
 }

@@ -30,11 +30,11 @@
   `ReasonQuotaExhausted`. It keeps normalized guidance from
   complete Kit responses of at most 4 KiB only for matching statuses and codes
   `input_too_long`, `unsupported_content`, and `model_not_found`. Only
-  `ReasonInputTooLong` and `ReasonContentPolicy` are `InputRejected`; a 400
+  `ReasonInputTooLong`, `ReasonContentPolicy`, and `ReasonInputFailed` are `InputRejected`; a 400
   Kit cannot attribute to the input is `ReasonUnknown` or
   `ReasonInvalidRequest`, so a misconfigured endpoint never looks like a bad
   document. A 401 or 403 is `CredentialsRejected` unless the reason is
-  `ReasonInvalidRequest`; neither case is a reason to skip one document. 408, 429, and 5xx are `Retryable`.
+  `ReasonInvalidRequest`; neither case is a reason to skip one document. Retry 408, 429, and 5xx unless they reject the input.
   `CredentialsRejected` and `Retryable` read the status and the reason, so
   they also classify upstream credential failures reported through Kit.
 - A transport failure is a `*TransportError`, including a failure while

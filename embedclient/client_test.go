@@ -406,11 +406,9 @@ func TestEmbedRejectsOversizedResponse(t *testing.T) {
 }
 
 func TestEmbedReportsABadVectorAtTheCallerIndex(t *testing.T) {
-	requests := 0
 	client := newClient(t, unitModel(), embedconfig.Roles{}, embedconfig.Batch{Items: 2}, func(w http.ResponseWriter, r *http.Request) {
 		body := readBody(t, r)
-		requests++
-		if requests == 2 {
+		if body["input"].([]any)[0] == "gamma" {
 			_, _ = io.WriteString(w, `{"data":[{"embedding":[null,1]}]}`)
 			return
 		}
@@ -423,6 +421,11 @@ func TestEmbedReportsABadVectorAtTheCallerIndex(t *testing.T) {
 	inputs := append(twoTexts(), embedmodel.Content{Role: embedconfig.RoleDocument, Text: "gamma"})
 	_, err := client.Embed(t.Context(), inputs)
 	require.ErrorIs(t, err, embedclient.ErrInvalidVector)
+	var api *embedclient.APIError
+	require.ErrorAs(t, err, &api)
+	assert.True(t, api.InputRejected())
+	assert.Equal(t, http.StatusOK, api.StatusCode)
+	assert.False(t, api.Retryable())
 	var vectorErr *embedclient.VectorError
 	require.ErrorAs(t, err, &vectorErr)
 	assert.Equal(t, 2, vectorErr.Index, "the third input, not the first of the second request")
