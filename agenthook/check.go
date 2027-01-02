@@ -74,6 +74,15 @@ func Check(ctx context.Context, agent Agent, opts InstallOptions) (CheckResult, 
 		if reason, ok := checkForeign(spec, path, opts, argv, hooks); ok {
 			return set(CheckForeign, reason, foreignNextStep)
 		}
+		if agent == AgentOpenCode {
+			reason, err := checkOpenCodeVersion(ctx)
+			if err != nil {
+				return set(CheckUnknown, err.Error(), "Check the opencode executable on PATH")
+			}
+			if reason != "" {
+				return set(CheckUnknown, reason, "Install OpenCode 2 (@opencode/cli)")
+			}
+		}
 		return set(CheckUnknown, "Hook inspection is unavailable for this agent", "Inspect hooks in the agent")
 	}
 	active, err := ConfigPath(agent)

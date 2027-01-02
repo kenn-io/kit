@@ -69,7 +69,7 @@ func (r Report) WriteText(w io.Writer, checkCommand string) error {
 		}
 		switch {
 		case row.State == StateOK && row.ToolCount != nil:
-			detail = fmt.Sprintf("%d tools", *row.ToolCount)
+			detail = count(*row.ToolCount, "tool")
 		case row.State == StateOK && row.HookCount > 0:
 			detail = fmt.Sprintf("%s in %s", count(row.HookCount, "hook"), homePath(row.ConfigPath))
 		case row.State != StateOK:

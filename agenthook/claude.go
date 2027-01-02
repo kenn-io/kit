@@ -69,14 +69,23 @@ func claudeHooksDisabled(ctx context.Context, user map[string]any, cwd string) (
 		layers = append(layers, settings)
 	}
 	disabled := false
-	for _, settings := range layers {
-		if value, exists := settings["disableAllHooks"]; exists {
-			var ok bool
-			disabled, ok = value.(bool)
-			if !ok {
-				return false, errors.New("Claude Code setting disableAllHooks must be a boolean")
-			}
+	for i, settings := range layers {
+		value, exists := settings["disableAllHooks"]
+		if !exists {
+			continue
 		}
+		v, ok := value.(bool)
+		if !ok {
+			return false, errors.New("Claude Code setting disableAllHooks must be a boolean")
+		}
+		// Shared project settings can turn hooks off, but cannot override
+		// user-level disableAllHooks: true (Claude Code 2.1.353+). Local
+		// settings remain authoritative over both.
+		if i == 1 {
+			disabled = disabled || v
+			continue
+		}
+		disabled = v
 	}
 	return disabled, nil
 }

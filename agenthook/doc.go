@@ -30,7 +30,9 @@
 // hooks remain. A root index.ts, index.js, or package.json pi.extensions in
 // Pi's extensions directory stops Pi from loading the module. It needs Pi
 // 0.80.4 or later. The OpenCode 2.x TUI plugin reports the root session its
-// terminal shows and that session's lifecycle events.
+// terminal shows and that session's lifecycle events. InstallContext refuses to
+// write the plugin when opencode on PATH reports version 1.x, and Check reports
+// that version.
 // The omp profile installs extensions/agenthook-omp.js in the selected agent
 // directory. Set ConfigPath explicitly when using omp's CLI-only --profile.
 // Its main interactive session reports submissions at the input boundary,
@@ -122,7 +124,8 @@
 //
 // Muse Code does not pass TMUX_PANE or an application's own environment
 // variables to user hooks; only basic system variables and Muse's own reach the
-// hook process.
+// hook process. Muse Code also cuts SessionEnd hooks short in under 1 second on
+// exit, while SessionStart and Stop run to completion.
 //
 // A command installed for multiple harnesses can use one typed Claude handler.
 // Embed NoopHandler and override only the events the application needs:

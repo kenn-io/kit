@@ -1,9 +1,19 @@
 package agenthook
 
 import (
+	"context"
 	_ "embed"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/mod/semver"
+
+	"go.kenn.io/kit/consolewindow"
 )
 
 //go:embed opencode_plugin.js
@@ -50,4 +60,60 @@ func openCodeDefaultDir() (string, error) {
 		return filepath.Join(dir, "opencode"), nil
 	}
 	return userDotDir(filepath.Join(".config", "opencode"))
+}
+
+var (
+	openCodeVersionTimeout = 5 * time.Second
+	openCodeVersionProbe   = probeOpenCodeVersion
+)
+
+func probeOpenCodeVersion(ctx context.Context) (string, error) {
+	path, err := exec.LookPath("opencode")
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(ctx, openCodeVersionTimeout)
+	defer cancel()
+	out, err := consolewindow.CommandContext(ctx, path, "--version").Output()
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
+}
+
+func parseOpenCodeVersion(output string) (version string, major int, ok bool) {
+	for token := range strings.FieldsSeq(output) {
+		cand := strings.TrimPrefix(token, "v")
+		if !strings.Contains(cand, ".") {
+			continue
+		}
+		v := "v" + cand
+		if !semver.IsValid(v) {
+			continue
+		}
+		n, err := strconv.Atoi(strings.TrimPrefix(semver.Major(v), "v"))
+		if err != nil {
+			continue
+		}
+		return cand, n, true
+	}
+	return "", 0, false
+}
+
+func checkOpenCodeVersion(ctx context.Context) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	out, probeErr := openCodeVersionProbe(ctx)
+	if probeErr != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", nil
+	}
+	version, major, ok := parseOpenCodeVersion(out)
+	if !ok || major >= 2 {
+		return "", nil
+	}
+	return fmt.Sprintf("OpenCode %s does not load plugins/agenthook/tui.js; OpenCode 2 (@opencode/cli) is required", version), nil
 }

@@ -1,6 +1,7 @@
 package agenthook
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -19,8 +20,10 @@ import (
 // of the event. A zero timeout omits the timeout field. Script profiles default
 // to 60 seconds per command;
 // omp also applies its callback and decision-command limits. Other harnesses
-// use their own defaults. omp accepts only the Bash matcher on its three tool
-// events; Pi and OpenCode accept none.
+// use their own defaults. Codex caps Interrupt and SessionEnd timeouts at 3
+// seconds (defaulting to 1 second); Hermes caps timeouts at 300 seconds. omp
+// accepts only the Bash matcher on its three tool events; Pi and OpenCode
+// accept none.
 type Hook struct {
 	Event   Event
 	Matcher string
@@ -170,10 +173,29 @@ func execArgv(spec profileSpec, opts InstallOptions) ([]string, error) {
 
 // Install merges the application's hooks into the selected agent config.
 // Callers must serialize concurrent mutations of the same config path.
+// Use InstallContext when a context is available.
 func Install(agent Agent, opts InstallOptions) (Result, error) {
+	return InstallContext(context.Background(), agent, opts)
+}
+
+// InstallContext merges the application's hooks into the selected agent config.
+// Callers must serialize concurrent mutations of the same config path.
+func InstallContext(ctx context.Context, agent Agent, opts InstallOptions) (Result, error) {
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
 	result, err := PlanInstall(agent, opts)
 	if err != nil {
 		return result, err
+	}
+	if agent == AgentOpenCode {
+		reason, err := checkOpenCodeVersion(ctx)
+		if err != nil {
+			return Result{}, err
+		}
+		if reason != "" {
+			return Result{}, errors.New(reason)
+		}
 	}
 	// Record the old and new entries before the config. A record published
 	// without being durable still lets the config write proceed.
@@ -336,6 +358,9 @@ func prepareInstall(agent Agent, opts InstallOptions) (profileSpec, string, []na
 			)
 		}
 		timeout := int(hook.Timeout / spec.timeoutUnit)
+		if agent == AgentCodex && (hook.Event == EventInterrupt || hook.Event == EventSessionEnd) && hook.Timeout > 3*time.Second {
+			return profileSpec{}, "", nil, fmt.Errorf("Codex %s hook timeout must not exceed 3 seconds", hook.Event)
+		}
 		if spec.format == formatHermesYAML && hook.Timeout > 300*time.Second {
 			return profileSpec{}, "", nil, errors.New("Hermes hook timeout must not exceed 300 seconds")
 		}

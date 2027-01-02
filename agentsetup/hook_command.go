@@ -3,10 +3,12 @@ package agentsetup
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/agenthook"
 	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/kit/cliargs"
 )
 
 // HookOperation identifies the registration details a hook subcommand needs.
@@ -32,7 +34,13 @@ const (
 // print one line naming each, and fail; --replace takes them over.
 func NewHookCommand(options func(agenthook.Agent, HookOperation) (agenthook.InstallOptions, error)) *cobra.Command {
 	h := &hookCommand{options: options}
-	group := &cobra.Command{Use: "agent-hook", Short: "Manage agent hook registrations"}
+	group := &cobra.Command{
+		Use:         "agent-hook",
+		Short:       "Manage agent hook registrations",
+		Annotations: map[string]string{cliargs.HelpOnlyAnnotation: "true"},
+		Args:        unknownSubcommand,
+		RunE:        func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
+	}
 	group.PersistentFlags().StringArrayVar(&h.harnesses, "harness", nil, "coding-agent harness to configure (required)")
 	group.AddCommand(
 		h.mutation(HookInstall, "Register this application's hooks"),
@@ -92,7 +100,7 @@ func (h *hookCommand) mutation(op HookOperation, short string) *cobra.Command {
 		case dryRun:
 			result, err = agenthook.PlanInstall(agent, opts)
 		default:
-			result, err = agenthook.Install(agent, opts)
+			result, err = agenthook.InstallContext(cmd.Context(), agent, opts)
 		}
 		foreign := errors.Is(err, agenthook.ErrForeignHook)
 		if err != nil && !foreign {
@@ -151,4 +159,18 @@ func (h *hookCommand) status(cmd *cobra.Command, _ []string) error {
 		return ErrNotReady
 	}
 	return nil
+}
+
+func unknownSubcommand(cmd *cobra.Command, args []string) error {
+	err := cobra.NoArgs(cmd, args)
+	if err == nil || cmd.DisableSuggestions {
+		return err
+	}
+	if cmd.SuggestionsMinimumDistance <= 0 {
+		cmd.SuggestionsMinimumDistance = 2
+	}
+	if suggestions := cmd.SuggestionsFor(args[0]); len(suggestions) > 0 {
+		return fmt.Errorf("%w\n\nDid you mean this?\n\t%s", err, strings.Join(suggestions, "\n\t"))
+	}
+	return err
 }

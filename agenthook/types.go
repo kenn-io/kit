@@ -161,6 +161,11 @@ type SessionCron struct {
 }
 
 // SessionEndInput is the typed Claude SessionEnd payload.
+// Codex defaults SessionEnd hooks to a 1s timeout and caps them at 3s.
+// Claude Code defaults SessionEnd to 1.5s when unset and honors configured
+// timeouts. Muse Code cuts SessionEnd hooks short in under 1s on exit while
+// SessionStart and Stop run to completion. Qwen Code skips SessionEnd in
+// non-interactive runs.
 type SessionEndInput struct {
 	CommonInput
 	// Reason is empty when the native hook has no Claude-equivalent reason.
