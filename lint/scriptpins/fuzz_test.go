@@ -26,10 +26,12 @@ func FuzzScan(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, name byte, src string) {
 		lines := strings.Split(strings.ReplaceAll(strings.TrimPrefix(src, "\ufeff"), "\r\n", "\n"), "\n")
-		findings, _ := Scan(names[int(name)%len(names)], []byte(src))
-		for _, finding := range findings {
-			if assert.LessOrEqual(t, finding.Line, len(lines)) {
-				assert.LessOrEqual(t, finding.Column, len(lines[finding.Line-1])+1)
+		for _, scan := range []func(string, []byte) ([]Finding, error){Scan, ScanRunners} {
+			findings, _ := scan(names[int(name)%len(names)], []byte(src))
+			for _, finding := range findings {
+				if assert.LessOrEqual(t, finding.Line, len(lines)) {
+					assert.LessOrEqual(t, finding.Column, len(lines[finding.Line-1])+1)
+				}
 			}
 		}
 	})

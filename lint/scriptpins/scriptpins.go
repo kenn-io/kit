@@ -10,6 +10,9 @@
 // the same line or alone on the line above:
 //
 //	# kennlint:ignore script-pins: <reason>
+//
+// ScanRunners reports ad-hoc tool runners, such as npx, in the same files. It
+// parses the commands with a shell parser.
 package scriptpins
 
 import (

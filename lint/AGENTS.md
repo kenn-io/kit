@@ -24,7 +24,9 @@
   via `lint/workflowretry`. `kennlint script-pins` reports tool versions and
   checksums written in scripts via `lint/scriptpins`. It stays out of
   `kennlint workflows`, so a kit upgrade cannot fail a repository that has not
-  adopted it. Its `frontmatter`
+  adopted it. `kennlint tool-runners` reports `npx`, `uvx`, `mise exec`, and
+  similar commands with the same scanner. It is separate from `script-pins` for
+  the same reason. Its `frontmatter`
   command checks git-tracked Markdown metadata against the Kenn OKF profile.
   Fixes fill only absent fields, preserve bodies, and never bump
   timestamps. Meaningful edits require a changed
@@ -34,6 +36,11 @@ See `docs/adopting-kennlint.md` for the consumer workflow.
 
 ## Invariants
 
+- `scriptpins.ScanRunners` decides what runs from commands that
+  `mvdan.cc/sh/v3/syntax` parsed. Put a new rule on the arguments of a command
+  (`runners.go`), and a new place that holds commands in `commands.go`. Do not
+  match quotes, comments, or separators in text. Only PowerShell, which kit has no
+  parser for, and text that the shell parser rejects go through `tokenCommands`.
 - Every analyzer is type-aware through `go/analysis` and proves its behavior
   with `analysistest` fixtures under `testdata/`, including negative cases.
   Do not replace an analyzer with text matching.

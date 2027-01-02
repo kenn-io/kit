@@ -78,3 +78,31 @@ func TestScriptPinsReadsTheNamedPaths(t *testing.T) {
 	assert.Equal(1, runCLI([]string{"script-pins", "../workflows/vendor"}, &stdout, &stderr))
 	assert.Regexp(`^vendor/a\.sh:1:`, stdout.String())
 }
+
+func TestToolRunnersScansTrackedFiles(t *testing.T) {
+	assert := assert.New(t)
+	isolateFrontmatterGit(t)
+	repo := gittest.NewRepoWithCommit(t)
+	t.Chdir(repo.Root)
+	repo.WriteFile("scripts/a.sh", "npx tool\n")
+	repo.WriteFile("scripts/b.sh", "mise run tool\nTOOL_VERSION=1.4.2\n")
+	repo.Run("add", ".")
+
+	var stdout, stderr bytes.Buffer
+	assert.Equal(1, runCLI([]string{"tool-runners"}, &stdout, &stderr))
+	assert.Equal("scripts/a.sh:1:1: npx: ad-hoc tool runner; add the tool, with an exact version, to the `tools` of a mise task that calls it by name, run `mise lock`, and use `mise run <task>`; a package.json script can call an installed package by name; to keep it, put `# kennlint:ignore tool-runners: <reason>` on the line above the command\n", stdout.String())
+
+	stdout.Reset()
+	assert.Equal(0, runCLI([]string{"tool-runners", "scripts/b.sh"}, &stdout, &stderr))
+	assert.Empty(stdout.String())
+
+	repo.WriteFile("scripts/c.sh", "uv run --with tomli x.py\n")
+	repo.Run("add", ".")
+	assert.Equal(1, runCLI([]string{"tool-runners", "scripts/c.sh"}, &stdout, &stderr))
+	assert.Equal("scripts/c.sh:1:1: uv run --with: one-off Python package; declare it in the project or in the script's inline metadata, and use plain `uv run`; to keep it, put `# kennlint:ignore tool-runners: <reason>` on the line above the command\n", stdout.String())
+
+	repo.WriteFile("package.json", "[]\n")
+	repo.Run("add", ".")
+	assert.Equal(2, runCLI([]string{"tool-runners"}, &stdout, &stderr))
+	assert.Contains(stderr.String(), "kennlint tool-runners: package.json:")
+}
