@@ -3,6 +3,7 @@ package embedclient_test
 import (
 	"cmp"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -321,6 +322,23 @@ func TestInvalidVectorRetry(t *testing.T) {
 				assert.Equal(t, 7*time.Second, api.RetryAfter)
 			}
 		})
+	}
+}
+
+func TestInvalidVectorProbeUsesDocumentAffixes(t *testing.T) {
+	roles := embedconfig.Roles{DocumentPrefix: "doc: ", DocumentSuffix: " END"}
+	client := newClient(t, unitModel(), roles, embedconfig.Batch{}, func(w http.ResponseWriter, r *http.Request) {
+		text := readBody(t, r)["input"].([]any)[0].(string)
+		if strings.HasPrefix(text, roles.DocumentPrefix) && strings.HasSuffix(text, roles.DocumentSuffix) {
+			_, _ = io.WriteString(w, `{"data":[{"embedding":[0,0]}]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"data":[{"embedding":[1,0]}]}`)
+	})
+	_, err := client.Embed(t.Context(), oneText())
+	require.ErrorIs(t, err, embedclient.ErrInvalidVector)
+	if api, ok := errors.AsType[*embedclient.APIError](err); ok {
+		assert.False(t, api.InputRejected())
 	}
 }
 
