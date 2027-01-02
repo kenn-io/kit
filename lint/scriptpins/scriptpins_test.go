@@ -69,6 +69,8 @@ func TestScanCommands(t *testing.T) {
 		{"next command", "npx tool; ssh me@1.4.2.4", nil},
 		{"unversioned download", "curl -O https://127.0.0.1/tool.tar.gz", nil},
 		{"commented out", "# go run example.com/tool@v1.4.2", nil},
+		{"comment after a command", "echo hi # go run example.com/tool@v1.4.2", nil},
+		{"hash in a string or a word", `echo "a # b" 'c # d' e\ #f x#y; npx tool@1.4.2`, []string{"tool@1.4.2"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			findings, err := Scan("install.sh", []byte(tt.src))
@@ -137,6 +139,13 @@ jobs:
       - run: >-
           go run
           example.com/d@v1.0.0
+      - shell: pwsh
+        run: |
+          go install ` + "`" + `
+            example.com/e@v1.0.0
+      - run: |
+          echo ` + "`date `" + `
+          example.com/no@v1.0.0
 `
 	findings, err := Scan(".github/workflows/ci.yml", []byte(src))
 	require.NoError(t, err)
@@ -148,6 +157,7 @@ jobs:
 		{Line: 22, Column: 16, Text: "https://example.com/a/releases/download/v1.4.2/x"},
 		{Line: 23, Column: 17, Text: sum},
 		{Line: 26, Column: 11, Text: "example.com/d@v1.0.0"},
+		{Line: 30, Column: 13, Text: "example.com/e@v1.0.0"},
 	}, findings)
 
 	findings, err = Scan("compose.yml", []byte(src))
@@ -169,6 +179,8 @@ RUN <<EOF
 npm install -g b@1.0.0
 EOF
 COPY --from=b@1.0.0 / /
+RUN ["go", "install", "example.com/c@v1.0.0"]
+RUN ["sh", "-c", "go install example.com/d@v1.0.0"]
 `))
 	require.NoError(t, err)
 	assert.Equal(t, []Finding{
@@ -176,6 +188,8 @@ COPY --from=b@1.0.0 / /
 		{Line: 3, Column: 36, Text: sum},
 		{Line: 6, Column: 16, Text: "example.com/a@v1.0.0"},
 		{Line: 8, Column: 16, Text: "b@1.0.0"},
+		{Line: 11, Column: 24, Text: "example.com/c@v1.0.0"},
+		{Line: 12, Column: 30, Text: "example.com/d@v1.0.0"},
 	}, findings)
 }
 

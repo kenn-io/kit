@@ -94,6 +94,7 @@ var (
 	runFlags    = regexp.MustCompile(`^\s*(?:--\S+\s+)*`)
 	execToken   = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|[\[\],]`)
 	execEscape  = regexp.MustCompile(`\\.`)
+	plainToken  = regexp.MustCompile(`^"[\w@%+=:,./-]+"$`)
 	heredoc     = regexp.MustCompile(`<<-?\s*["']?(\w+)`)
 	argName     = regexp.MustCompile(`(?:^|\s)(\w+)=`)
 	reference   = regexp.MustCompile(`\$\{?(\w+)`)
@@ -213,7 +214,8 @@ func scan(name string, src []byte, c check) ([]Finding, error) {
 		for n > 0 && comment.MatchString(lines[n]) {
 			n--
 		}
-		return strings.HasSuffix(strings.TrimRight(lines[n], " \t"), continuation(file))
+		_, more := cutContinuation(lines[n], file)
+		return more
 	}
 	var findings []Finding
 	for _, t := range texts {
@@ -409,14 +411,17 @@ func dockerTexts(source string) []text {
 }
 
 // shellForm turns the JSON array of a RUN instruction into a shell command of
-// the same length: "tool" "a b". Other commands are already in that form.
+// the same length: tool "a b". Other commands are already in that form.
 func shellForm(run string) string {
 	if json.Unmarshal([]byte(strings.ReplaceAll(run, "\\\n", "")), new([]string)) != nil {
 		return run
 	}
 	return execToken.ReplaceAllStringFunc(run, func(token string) string {
-		if len(token) == 1 {
+		switch {
+		case len(token) == 1:
 			return " "
+		case plainToken.MatchString(token):
+			return " " + token[1:len(token)-1] + " "
 		}
 		return execEscape.ReplaceAllStringFunc(token, func(escape string) string {
 			switch escape {
@@ -551,11 +556,51 @@ func tomlTexts(source string, command func(key []string) bool) ([]text, error) {
 	return texts, err
 }
 
-func continuation(file kind) string {
-	if file == powershell {
-		return "`"
+// cutContinuation returns a line without its continuation character, and
+// reports whether the command goes on after the line. A workflow step can run
+// in PowerShell, which continues a line after a space and a backtick. In a
+// shell, a backtick there would close a substitution that the line opened.
+func cutContinuation(line string, file kind) (string, bool) {
+	line = strings.TrimRight(line, " \t")
+	if file != powershell {
+		if joined, more := strings.CutSuffix(line, `\`); more {
+			return joined, true
+		}
+		if file != workflow || !strings.HasSuffix(line, " `") || strings.Count(line, "`") > 1 {
+			return line, false
+		}
 	}
-	return `\`
+	return strings.CutSuffix(line, "`")
+}
+
+// cutComment removes a comment after a command. A # inside quotes or a word is
+// not a comment.
+func cutComment(line string, file kind) string {
+	escape := byte('\\')
+	if file == powershell {
+		escape = '`'
+	}
+	var quote byte
+	word := true // No comment starts inside a word, or at the start of the line.
+	for i := 0; i < len(line); i++ {
+		inWord := word
+		word = true
+		switch c := line[i]; {
+		case c == escape && quote != '\'':
+			i++
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '"', c == '\'':
+			quote = c
+		case c == '#' && !inWord:
+			return line[:i]
+		default:
+			word = strings.IndexByte(" \t;&|(", c) < 0
+		}
+	}
+	return line
 }
 
 // segment is where a line of a text starts in a joined command.
@@ -575,8 +620,12 @@ func pinned(source text, file kind) []match {
 				break
 			}
 			segments = append(segments, segment{command.Len(), starts[next]})
+			line := lines[next]
+			if source.name == 0 {
+				line = cutComment(line, file)
+			}
 			var joined string
-			joined, more = strings.CutSuffix(strings.TrimRight(lines[next], " \t"), continuation(file))
+			joined, more = cutContinuation(line, file)
 			command.WriteString(joined + " ")
 		}
 		if len(segments) == 0 {
