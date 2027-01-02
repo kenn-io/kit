@@ -253,3 +253,40 @@ func TestPublicationCleanupAfterUnmarkedReplacement(t *testing.T) {
 	require.NoError(err)
 	require.Equal("synthetic-token", string(body))
 }
+
+func TestCleanupDeadKeepsRecordWhenTokenRemovalFails(t *testing.T) {
+	const dead = 999999
+	if ProcessAlive(dead) {
+		t.Skipf("pid %d is alive on this host", dead)
+	}
+	require := require.New(t)
+	store := RuntimeStore{Dir: t.TempDir(), Prefix: "tool"}
+	_, err := store.Publish(RuntimeRecord{PID: dead, Address: "127.0.0.1:1234"}, "synthetic-token")
+	require.NoError(err)
+	records, err := store.List()
+	require.NoError(err)
+	require.Len(records, 1)
+	tokenPath := records[0].Metadata["token_path"]
+
+	original := removePublicationPath
+	removePublicationPath = func(path string) error {
+		if path == tokenPath {
+			return os.ErrPermission
+		}
+		return original(path)
+	}
+	t.Cleanup(func() { removePublicationPath = original })
+
+	removed, err := store.CleanupDead()
+	require.NoError(err)
+	require.Zero(removed)
+	require.FileExists(records[0].SourcePath)
+	require.FileExists(tokenPath)
+
+	removePublicationPath = original
+	removed, err = store.CleanupDead()
+	require.NoError(err)
+	require.Equal(1, removed)
+	require.NoFileExists(records[0].SourcePath)
+	require.NoFileExists(tokenPath)
+}

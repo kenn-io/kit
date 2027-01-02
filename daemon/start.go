@@ -7,13 +7,19 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
 // StartDetachedOptions configures StartDetached.
 type StartDetachedOptions struct {
-	Executable      string
-	Args            []string
+	Executable string
+	Args       []string
+	// Dir sets the child's working directory. When empty, StartDetached uses a
+	// neutral directory ("/" on Unix, the system drive root on Windows) so the
+	// background process does not hold the caller's working directory open.
+	// Callers passing relative paths to the child should use absolute paths or
+	// set Dir explicitly.
 	Dir             string
 	Env             []string
 	Stdout          io.Writer
@@ -47,8 +53,19 @@ func StartDetached(ctx context.Context, opts StartDetachedOptions) error {
 	if opts.RefuseEphemeral && IsEphemeralExecutable(exe) {
 		return fmt.Errorf("refusing to auto-start daemon from ephemeral binary %s", filepath.Base(exe))
 	}
+	dir := opts.Dir
+	if dir == "" {
+		if !filepath.IsAbs(exe) && hasPathSeparator(exe) {
+			abs, err := filepath.Abs(exe)
+			if err != nil {
+				return fmt.Errorf("resolve detached executable: %w", err)
+			}
+			exe = abs
+		}
+		dir = defaultDetachedDir()
+	}
 	cmd := exec.Command(exe, opts.Args...) //nolint:forbidigo,noctx // the detached daemon must outlive the caller's context
-	cmd.Dir = opts.Dir
+	cmd.Dir = dir
 	if opts.Env != nil {
 		cmd.Env = opts.Env
 	}
@@ -83,4 +100,11 @@ func IsEphemeralExecutable(exe string) bool {
 	}
 	normalized := strings.ReplaceAll(exe, `\`, `/`)
 	return strings.HasSuffix(lowerBase, ".test") || strings.Contains(normalized, "/go-build")
+}
+
+func hasPathSeparator(path string) bool {
+	if strings.ContainsRune(path, filepath.Separator) {
+		return true
+	}
+	return runtime.GOOS == "windows" && strings.ContainsRune(path, '/')
 }

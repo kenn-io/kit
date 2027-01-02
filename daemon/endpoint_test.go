@@ -172,7 +172,17 @@ func TestUnixHTTPClientDialsSocket(t *testing.T) {
 	t.Cleanup(func() { _ = server.Shutdown(context.WithoutCancel(t.Context())) })
 
 	ep := daemon.Endpoint{Network: daemon.NetworkUnix, Address: socketPath}
-	resp, err := doRequest(t, ep.HTTPClient(daemon.HTTPClientOptions{}), http.MethodGet, ep.BaseURL(), "", nil)
+	client := ep.HTTPClient(daemon.HTTPClientOptions{})
+	transport, ok := client.Transport.(*http.Transport)
+	require.True(ok)
+	tcpTransport, ok := (daemon.Endpoint{Network: daemon.NetworkTCP, Address: "127.0.0.1:7373"}).HTTPClient(daemon.HTTPClientOptions{}).Transport.(*http.Transport)
+	require.True(ok)
+	assert.Positive(t, transport.IdleConnTimeout, "Unix HTTPClient must expire idle connections")
+	assert.Equal(t, tcpTransport.IdleConnTimeout, transport.IdleConnTimeout)
+	assert.Positive(t, transport.MaxIdleConns)
+	assert.Equal(t, tcpTransport.MaxIdleConns, transport.MaxIdleConns)
+
+	resp, err := doRequest(t, client, http.MethodGet, ep.BaseURL(), "", nil)
 	require.NoError(err)
 	defer func() { _ = resp.Body.Close() }()
 	assert.Equal(t, http.StatusOK, resp.StatusCode)

@@ -3,7 +3,9 @@
 package daemon
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
 	"syscall"
 )
 
@@ -17,4 +19,16 @@ func detachChild(cmd *exec.Cmd) {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	cmd.SysProcAttr.CreationFlags |= syscall.CREATE_NEW_PROCESS_GROUP | windowsDetachedProcess
+}
+
+func defaultDetachedDir() string {
+	for _, env := range []string{"SystemRoot", "SystemDrive"} {
+		if vol := filepath.VolumeName(os.Getenv(env)); vol != "" {
+			return vol + `\`
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return home
+	}
+	return os.TempDir()
 }

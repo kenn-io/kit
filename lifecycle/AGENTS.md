@@ -79,13 +79,16 @@ does belong to the caller.
   that `Stop` may have run out of time while it waited.
 - A stop is asked for when the context ends, a component requests shutdown, or
   `Stop` is called. `Run` returns once a stop is asked for, and returns what
-  the stop hooks reported. Never let `Run` keep waiting after a `Stop`: the
-  application holds nothing by then.
+  the stop hooks reported. When the first shutdown request passed a non-zero
+  `fx.ExitCode`, `Run` returns an `*ExitError` with that code (wrapped as the
+  `Cause` of an `*UnwindError` when stopping also fails). Never let `Run` keep
+  waiting after a `Stop`: the application holds nothing by then.
 - In `Run`, a stop asked for before startup finishes cancels the context of
   the start hook that is running, because that hook may wait for its context
   while `Stop` waits for the hook. It is a clean exit, whatever the hook
   returns, unless the hook's error matches `ErrStopUnfinished`. `Run` then
-  returns only what the stop hooks reported. `Run` reads
+  returns what the stop hooks reported, wrapped with `*ExitError` if the first
+  shutdown request passed a non-zero `fx.ExitCode`. `Run` reads
   each request itself to decide that. The hook returns its own error, and the
   goroutine that cancels the start may not have run yet.
 - Never install a signal handler. The caller cancels the context it passes.

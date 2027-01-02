@@ -82,3 +82,89 @@ func TestStartDetachedNilStdinIsOpen(t *testing.T) {
 		return err == nil && string(got) == "open"
 	}, 10*time.Second, 25*time.Millisecond, "detached child started with its stdin closed")
 }
+
+// TestStartDetachedWorkingDirHelper is not a real test:
+// TestStartDetachedWorkingDir starts it as a detached child to observe os.Getwd.
+func TestStartDetachedWorkingDirHelper(t *testing.T) {
+	marker := os.Getenv("KIT_DAEMON_TEST_CWD_MARKER")
+	if marker == "" {
+		t.Skip("helper process for TestStartDetachedWorkingDir")
+	}
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(marker, []byte(wd), 0o600))
+}
+
+func TestStartDetachedWorkingDir(t *testing.T) {
+	exe, err := os.Executable()
+	require.NoError(t, err)
+
+	callerDir := t.TempDir()
+	t.Chdir(callerDir)
+
+	t.Run("empty Dir uses neutral directory", func(t *testing.T) {
+		marker := filepath.Join(t.TempDir(), "cwd")
+		exited := make(chan error, 1)
+		require.NoError(t, daemon.StartDetached(t.Context(), daemon.StartDetachedOptions{
+			Executable: exe,
+			Args:       []string{"-test.run", "^TestStartDetachedWorkingDirHelper$"},
+			Env:        append(os.Environ(), "KIT_DAEMON_TEST_CWD_MARKER="+marker),
+			Exited:     func(err error) { exited <- err },
+		}))
+		require.NoError(t, <-exited)
+		got, err := os.ReadFile(marker)
+		require.NoError(t, err)
+		gotPath := string(got)
+		callerResolved, err := filepath.EvalSymlinks(callerDir)
+		require.NoError(t, err)
+		require.NotEqual(t, callerDir, gotPath)
+		require.NotEqual(t, callerResolved, gotPath)
+		if runtime.GOOS != "windows" {
+			require.Equal(t, "/", gotPath)
+		} else if vol := filepath.VolumeName(os.Getenv("SystemRoot")); vol != "" {
+			require.Equal(t, vol+`\`, gotPath)
+		}
+	})
+
+	t.Run("relative Executable resolves before switching to neutral directory", func(t *testing.T) {
+		relExe, err := filepath.Rel(callerDir, exe)
+		if err != nil {
+			t.Skipf("cannot form relative path to test binary: %v", err)
+		}
+		marker := filepath.Join(t.TempDir(), "cwd")
+		exited := make(chan error, 1)
+		require.NoError(t, daemon.StartDetached(t.Context(), daemon.StartDetachedOptions{
+			Executable: relExe,
+			Args:       []string{"-test.run", "^TestStartDetachedWorkingDirHelper$"},
+			Env:        append(os.Environ(), "KIT_DAEMON_TEST_CWD_MARKER="+marker),
+			Exited:     func(err error) { exited <- err },
+		}))
+		require.NoError(t, <-exited)
+		got, err := os.ReadFile(marker)
+		require.NoError(t, err)
+		if runtime.GOOS != "windows" {
+			require.Equal(t, "/", string(got))
+		}
+	})
+
+	t.Run("explicit Dir is honored", func(t *testing.T) {
+		explicitDir := t.TempDir()
+		marker := filepath.Join(t.TempDir(), "cwd")
+		exited := make(chan error, 1)
+		require.NoError(t, daemon.StartDetached(t.Context(), daemon.StartDetachedOptions{
+			Executable: exe,
+			Args:       []string{"-test.run", "^TestStartDetachedWorkingDirHelper$"},
+			Dir:        explicitDir,
+			Env:        append(os.Environ(), "KIT_DAEMON_TEST_CWD_MARKER="+marker),
+			Exited:     func(err error) { exited <- err },
+		}))
+		require.NoError(t, <-exited)
+		got, err := os.ReadFile(marker)
+		require.NoError(t, err)
+		expected, err := filepath.EvalSymlinks(explicitDir)
+		require.NoError(t, err)
+		actual, err := filepath.EvalSymlinks(string(got))
+		require.NoError(t, err)
+		require.Equal(t, expected, actual)
+	})
+}
