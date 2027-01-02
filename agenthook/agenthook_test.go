@@ -2001,6 +2001,9 @@ func TestOpenCodePluginReportsRootSession(t *testing.T) {
 	if err != nil {
 		t.Skip("node not available")
 	}
+	origProbe := openCodeVersionProbe
+	openCodeVersionProbe = func(context.Context) (string, error) { return "2.0.24\n", nil }
+	t.Cleanup(func() { openCodeVersionProbe = origProbe })
 	dir := t.TempDir()
 	path := filepath.Join(dir, "plugins", "agenthook", "tui.js")
 	// A command that cannot start runs first, so every later report must still

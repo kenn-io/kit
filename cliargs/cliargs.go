@@ -50,7 +50,7 @@ func refuseExtra(cmd *cobra.Command) {
 			cmd.Annotations = make(map[string]string)
 		}
 		cmd.Annotations[HelpOnlyAnnotation] = "true"
-		cmd.Args = unknownSubcommand
+		cmd.Args = UnknownSubcommand
 		cmd.RunE = func(cmd *cobra.Command, _ []string) error { return cmd.Help() }
 	}
 	if cmd.Args == nil {
@@ -58,7 +58,7 @@ func refuseExtra(cmd *cobra.Command) {
 		case !cmd.HasSubCommands():
 			cmd.Args = cobra.NoArgs
 		case cmd.HasParent() || cmd.Runnable():
-			cmd.Args = unknownSubcommand
+			cmd.Args = UnknownSubcommand
 		}
 	}
 	for _, child := range cmd.Commands() {
@@ -66,9 +66,9 @@ func refuseExtra(cmd *cobra.Command) {
 	}
 }
 
-// unknownSubcommand is cobra.NoArgs with the suggestions Cobra adds only at
-// the root.
-func unknownSubcommand(cmd *cobra.Command, args []string) error {
+// UnknownSubcommand is cobra.NoArgs with the subcommand suggestions Cobra adds
+// only at the root command.
+func UnknownSubcommand(cmd *cobra.Command, args []string) error {
 	err := cobra.NoArgs(cmd, args)
 	if err == nil || cmd.DisableSuggestions {
 		return err

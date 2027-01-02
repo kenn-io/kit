@@ -6,13 +6,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/agenthook"
 	"go.kenn.io/kit/agentsetup"
+	"go.kenn.io/kit/cliargs"
 )
 
 func executeHook(t *testing.T, options func(agenthook.Agent, agentsetup.HookOperation) (agenthook.InstallOptions, error), args ...string) (string, error) {
@@ -220,4 +223,69 @@ func TestHookCommandUninstallRemovesUnrecordedHooks(t *testing.T) {
 
 	require.ErrorIs(t, err, agenthook.ErrForeignHook)
 	require.Contains(t, out, "updated")
+}
+
+func TestHookCommandRejectsUnknownSubcommand(t *testing.T) {
+	options := func(agenthook.Agent, agentsetup.HookOperation) (agenthook.InstallOptions, error) {
+		return agenthook.InstallOptions{}, errors.New("should not resolve options for unknown subcommand")
+	}
+
+	// Standalone.
+	_, err := executeHook(t, options, "instal", "--harness", "claude")
+	require.ErrorContains(t, err, `unknown command "instal"`)
+	require.ErrorContains(t, err, "Did you mean this?\n\tinstall")
+
+	// Mounted under a parent root without cliargs.RefuseExtra.
+	hook := agentsetup.NewHookCommand(options)
+	assert.Equal(t, "true", hook.Annotations[cliargs.HelpOnlyAnnotation])
+	root := &cobra.Command{Use: "app", SilenceErrors: true, SilenceUsage: true}
+	root.AddCommand(hook)
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&out)
+	root.SetArgs([]string{"agent-hook", "instal", "--harness", "claude"})
+	err = root.ExecuteContext(t.Context())
+	require.ErrorContains(t, err, `unknown command "instal" for "app agent-hook"`)
+	require.ErrorContains(t, err, "Did you mean this?\n\tinstall")
+
+	// No subcommand prints help and succeeds.
+	out.Reset()
+	root.SetArgs([]string{"agent-hook"})
+	require.NoError(t, root.ExecuteContext(t.Context()))
+	assert.Contains(t, out.String(), "install")
+}
+
+func TestSetupRefusesOpenCodeV1WithActionableNextStep(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX script fixture")
+	}
+	bin := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "opencode"), []byte("#!/bin/sh\necho 1.19.6\n"), 0o700))
+	t.Setenv("PATH", bin)
+	configPath := filepath.Join(t.TempDir(), "plugins", "agenthook", "tui.js")
+
+	report, err := agentsetup.Run(t.Context(), agentsetup.Options{
+		Agents:       []string{"opencode"},
+		SetupCommand: "app setup",
+		Items: func(agent string) ([]agentsetup.Item, error) {
+			return []agentsetup.Item{
+				agentsetup.Hooks(agent, agenthook.InstallOptions{
+					ConfigPath: configPath,
+					Executable: "/opt/example",
+					Arguments:  []string{"example-marker"},
+					Marker:     "example-marker",
+				}),
+			}, nil
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, report.Rows, 1)
+	assert.Equal(t, agentsetup.StateFailed, report.Rows[0].State)
+	assert.Contains(t, report.Rows[0].Reason, "OpenCode 1.19.6")
+	assert.Equal(t, "Install OpenCode 2 (@opencode/cli), then run app setup --agent opencode", report.Rows[0].NextStep)
+	assert.Equal(t, 1, report.ExitCode())
+	assert.NoFileExists(t, configPath)
+	var text bytes.Buffer
+	require.NoError(t, report.WriteText(&text, "app setup --check"))
+	assert.Contains(t, text.String(), "Install OpenCode 2 (@opencode/cli), then run app setup --agent opencode")
 }

@@ -136,11 +136,23 @@ func TestReportCountsRows(t *testing.T) {
 	require.NoError(t, r.WriteText(&out, ""))
 	require.Contains(t, out.String(), "Attention needed for 3 steps")
 	require.NotContains(t, out.String(), "Run")
-	r.Rows = make([]Row, 1)
-	r.Rows[0].State, r.Rows[0].ToolCount = StateOK, new(0)
-	out.Reset()
-	require.NoError(t, r.WriteText(&out, ""))
-	require.Contains(t, out.String(), "0 tools")
+	for _, tc := range []struct {
+		n    int
+		want string
+	}{
+		{0, "0 tools"},
+		{1, "1 tool"},
+		{2, "2 tools"},
+	} {
+		r.Rows = make([]Row, 1)
+		r.Rows[0].State, r.Rows[0].ToolCount = StateOK, new(tc.n)
+		out.Reset()
+		require.NoError(t, r.WriteText(&out, ""))
+		require.Contains(t, out.String(), tc.want)
+		if tc.n == 1 {
+			require.NotContains(t, out.String(), "1 tools")
+		}
+	}
 }
 
 func TestCheckOnlyGuidance(t *testing.T) {

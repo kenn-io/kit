@@ -7,6 +7,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/agenthook"
 	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/kit/cliargs"
 )
 
 // HookOperation identifies the registration details a hook subcommand needs.
@@ -30,9 +31,20 @@ const (
 //
 // Install and uninstall leave marker hooks the application did not write,
 // print one line naming each, and fail; --replace takes them over.
+//
+// The returned group command refuses unknown subcommands with suggestions and
+// prints help when invoked with no subcommand. Because it is runnable, parent
+// PersistentPreRun hooks run on bare invocations unless they check
+// cliargs.HelpOnlyAnnotation.
 func NewHookCommand(options func(agenthook.Agent, HookOperation) (agenthook.InstallOptions, error)) *cobra.Command {
 	h := &hookCommand{options: options}
-	group := &cobra.Command{Use: "agent-hook", Short: "Manage agent hook registrations"}
+	group := &cobra.Command{
+		Use:         "agent-hook",
+		Short:       "Manage agent hook registrations",
+		Annotations: map[string]string{cliargs.HelpOnlyAnnotation: "true"},
+		Args:        cliargs.UnknownSubcommand,
+		RunE:        func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
+	}
 	group.PersistentFlags().StringArrayVar(&h.harnesses, "harness", nil, "coding-agent harness to configure (required)")
 	group.AddCommand(
 		h.mutation(HookInstall, "Register this application's hooks"),
@@ -92,7 +104,7 @@ func (h *hookCommand) mutation(op HookOperation, short string) *cobra.Command {
 		case dryRun:
 			result, err = agenthook.PlanInstall(agent, opts)
 		default:
-			result, err = agenthook.Install(agent, opts)
+			result, err = agenthook.InstallContext(cmd.Context(), agent, opts)
 		}
 		foreign := errors.Is(err, agenthook.ErrForeignHook)
 		if err != nil && !foreign {

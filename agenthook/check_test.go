@@ -656,12 +656,15 @@ func TestCheckClaudeSettingsPrecedence(t *testing.T) {
 		want                       CheckState
 	}{
 		{"project disables", `{}`, `{"disableAllHooks":true}`, "", CheckDisabled},
-		{"project enables", `{"disableAllHooks":true}`, `{"disableAllHooks":false}`, "", CheckOK},
+		{"project cannot override user disable", `{"disableAllHooks":true}`, `{"disableAllHooks":false}`, "", CheckDisabled},
 		{"local disables", `{}`, `{"disableAllHooks":false}`, `{"disableAllHooks":true}`, CheckDisabled},
 		{"local enables", `{}`, `{"disableAllHooks":true}`, `{"disableAllHooks":false}`, CheckOK},
+		{"local overrides user disable and project false", `{"disableAllHooks":true}`, `{"disableAllHooks":false}`, `{"disableAllHooks":false}`, CheckOK},
+		{"local overrides user and project disable", `{"disableAllHooks":true}`, `{"disableAllHooks":true}`, `{"disableAllHooks":false}`, CheckOK},
 		{"unset keeps user", `{"disableAllHooks":true}`, `{}`, `{}`, CheckDisabled},
 		{"user string", `{"disableAllHooks":"true"}`, `{}`, "", CheckUnknown},
 		{"user null", `{"disableAllHooks":null}`, `{}`, "", CheckUnknown},
+		{"invalid project under user disable", `{"disableAllHooks":true}`, `{"disableAllHooks":"false"}`, "", CheckUnknown},
 		{"invalid project", `{}`, `invalid`, "", CheckUnknown},
 		{"invalid local", `{}`, `{}`, `invalid`, CheckUnknown},
 	} {
@@ -1269,4 +1272,156 @@ func TestCheckCodexReportsOwnedHooks(t *testing.T) {
 	_, err = Check(ctx, AgentCodex, opts)
 	require.NoError(t, err)
 	assert.Empty(t, reported)
+}
+
+func TestOpenCodeVersionRefusesV1AndAllowsV2OrMissing(t *testing.T) {
+	orig := openCodeVersionProbe
+	t.Cleanup(func() { openCodeVersionProbe = orig })
+
+	for _, tc := range []struct {
+		name         string
+		output       string
+		probeErr     error
+		wantErr      bool
+		wantContains string
+		wantNextStep string
+	}{
+		{name: "1.x bare", output: "1.19.6\n", wantErr: true, wantContains: "OpenCode 1.19.6", wantNextStep: "@opencode/cli"},
+		{name: "1.x prefixed", output: "opencode v1.4.2-beta.1\n", wantErr: true, wantContains: "OpenCode 1.4.2-beta.1", wantNextStep: "@opencode/cli"},
+		{name: "0.x", output: "0.9.1\n", wantErr: true, wantContains: "OpenCode 0.9.1", wantNextStep: "@opencode/cli"},
+		{name: "0.0.0 beta", output: "opencode v0.0.0-beta-19507\n"},
+		{name: "0.0.0 dev", output: "0.0.0-dev-1659\n"},
+		{name: "2.x", output: "2.0.24\n"},
+		{name: "2.x canary", output: "v2.1.0-canary.0\n"},
+		{name: "missing binary", probeErr: exec.ErrNotFound},
+		{name: "unparseable", output: "opencode dev\n", wantErr: true, wantContains: "check OpenCode version", wantNextStep: "Check the opencode executable on PATH"},
+		{name: "probe error", probeErr: errors.New("exit status 1"), wantErr: true, wantContains: "check OpenCode version", wantNextStep: "Check the opencode executable on PATH"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			openCodeVersionProbe = func(context.Context) (string, error) {
+				return tc.output, tc.probeErr
+			}
+			configPath := filepath.Join(t.TempDir(), "plugins", "agenthook", "tui.js")
+			opts := InstallOptions{
+				ConfigPath: configPath,
+				Executable: "/opt/example",
+				Arguments:  []string{"example-marker"},
+				Marker:     "example-marker",
+			}
+
+			_, err := InstallContext(t.Context(), AgentOpenCode, opts)
+			if tc.wantErr {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.wantContains)
+				assert.NoFileExists(t, configPath)
+			} else {
+				require.NoError(t, err)
+				assert.FileExists(t, configPath)
+			}
+
+			checkRes, err := Check(t.Context(), AgentOpenCode, opts)
+			require.NoError(t, err)
+			assert.Equal(t, CheckUnknown, checkRes.State)
+			if tc.wantErr {
+				assert.Contains(t, checkRes.Reason, tc.wantContains)
+				assert.Contains(t, checkRes.NextStep, tc.wantNextStep)
+			} else {
+				assert.Equal(t, "Hook inspection is unavailable for this agent", checkRes.Reason)
+			}
+		})
+	}
+
+	t.Run("canceled context during probe", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		openCodeVersionProbe = func(context.Context) (string, error) {
+			cancel()
+			return "", errors.New("signal: killed")
+		}
+		configPath := filepath.Join(t.TempDir(), "plugins", "agenthook", "tui.js")
+		opts := InstallOptions{
+			ConfigPath: configPath,
+			Executable: "/opt/example",
+			Arguments:  []string{"example-marker"},
+			Marker:     "example-marker",
+		}
+		_, err := InstallContext(ctx, AgentOpenCode, opts)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.NoFileExists(t, configPath)
+	})
+
+	t.Run("PATH probe executes opencode --version", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("POSIX script fixture")
+		}
+		openCodeVersionProbe = probeOpenCodeVersion
+		bin := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(bin, "opencode"), []byte("#!/bin/sh\necho 1.19.6\n"), 0o700))
+		t.Setenv("PATH", bin)
+		configPath := filepath.Join(t.TempDir(), "plugins", "agenthook", "tui.js")
+		opts := InstallOptions{
+			ConfigPath: configPath,
+			Executable: "/opt/example",
+			Arguments:  []string{"example-marker"},
+			Marker:     "example-marker",
+		}
+		_, err := InstallContext(t.Context(), AgentOpenCode, opts)
+		require.ErrorContains(t, err, "OpenCode 1.19.6")
+		assert.NoFileExists(t, configPath)
+
+		res, err := Check(t.Context(), AgentOpenCode, opts)
+		require.NoError(t, err)
+		assert.Equal(t, CheckUnknown, res.State)
+		assert.Contains(t, res.Reason, "OpenCode 1.19.6")
+		assert.Contains(t, res.NextStep, "@opencode/cli")
+	})
+}
+
+func TestCodexShortLifecycleTimeoutLimit(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "hooks.json")
+	base := InstallOptions{
+		ConfigPath: configPath,
+		Command:    "/opt/example example-marker",
+		Marker:     "example-marker",
+	}
+
+	for _, event := range []Event{EventInterrupt, EventSessionEnd} {
+		t.Run(string(event)+" rejects >3s", func(t *testing.T) {
+			opts := base
+			opts.Hooks = []Hook{{Event: event, Timeout: 4 * time.Second}}
+			_, err := PlanInstall(AgentCodex, opts)
+			require.ErrorContains(t, err, fmt.Sprintf("Codex %s hook timeout must not exceed 3 seconds", event))
+		})
+		t.Run(string(event)+" allows 3s", func(t *testing.T) {
+			opts := base
+			opts.Hooks = []Hook{{Event: event, Timeout: 3 * time.Second}}
+			_, err := PlanInstall(AgentCodex, opts)
+			require.NoError(t, err)
+		})
+	}
+
+	t.Run("Stop allows >3s", func(t *testing.T) {
+		opts := base
+		opts.Hooks = []Hook{{Event: EventStop, Timeout: 10 * time.Second}}
+		_, err := PlanInstall(AgentCodex, opts)
+		require.NoError(t, err)
+	})
+
+	t.Run("Uninstall allows >3s on existing hooks", func(t *testing.T) {
+		uninstallPath := filepath.Join(t.TempDir(), "hooks.json")
+		existing := `{"hooks":{"SessionEnd":[{"hooks":[{"type":"command","command":"/opt/example example-marker","timeout":10}]}]}}`
+		require.NoError(t, os.WriteFile(uninstallPath, []byte(existing), 0o600))
+		opts := InstallOptions{
+			ConfigPath: uninstallPath,
+			Command:    "/opt/example example-marker",
+			Marker:     "example-marker",
+			Hooks:      []Hook{{Event: EventSessionEnd, Timeout: 10 * time.Second}},
+		}
+		res, err := Uninstall(AgentCodex, opts)
+		require.NoError(t, err)
+		assert.True(t, res.Changed)
+		got, err := os.ReadFile(uninstallPath)
+		require.NoError(t, err)
+		assert.NotContains(t, string(got), "example-marker")
+	})
 }

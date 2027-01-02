@@ -27,6 +27,8 @@ func Hooks(agent string, opts agenthook.InstallOptions) Item {
 		status := Status{State: State(r.State), Reason: r.Reason, NextStep: r.NextStep, ConfigPath: r.ConfigPath, HookCount: r.HookCount}
 		if status.State == StateForeign {
 			status.NextStep = thenSetup(ctx, hookForeignStep(opts.Marker, r.ConfigPath))
+		} else if a == agenthook.AgentOpenCode && strings.Contains(status.NextStep, "@opencode/cli") {
+			status.NextStep = thenSetup(ctx, status.NextStep)
 		}
 		return status, nil
 	}}
@@ -34,7 +36,7 @@ func Hooks(agent string, opts agenthook.InstallOptions) Item {
 		item.Install = func(ctx context.Context) error {
 			opts := opts
 			opts.ReplaceForeign = opts.ReplaceForeign || ctx.Value(replaceForeignKey{}) != nil
-			res, err := agenthook.Install(a, opts)
+			res, err := agenthook.InstallContext(ctx, a, opts)
 			if errors.Is(err, agenthook.ErrForeignHook) && len(res.Foreign) > 0 {
 				return &foreignRefusalError{fmt.Errorf("%w: %s", err, formatForeignHooks(res.Foreign)), hookForeignStep(opts.Marker, res.ConfigPath)}
 			}
