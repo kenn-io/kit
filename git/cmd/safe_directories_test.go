@@ -311,6 +311,19 @@ func TestGlobalConfigDiscovery(t *testing.T) {
 		}
 	})
 
+	t.Run("Windows home without git var", func(t *testing.T) {
+		if runtime.GOOS != "windows" {
+			t.Skip("requires Git for Windows HOME selection")
+		}
+		dir := t.TempDir()
+		env, share, _ := trustHomeShare(t, baseEnv(t, filepath.Join(dir, "system")))
+		// A parent component forces environment discovery even on newer Git.
+		env = append(env, "XDG_CONFIG_HOME="+appendRawPath(share, "..", "xdg"))
+		assert.Equal(t, []string{"/share"}, readSafeDirectories(t.Context(), env, dir))
+		require.NoError(t, os.Rename(share, share+"-offline"))
+		assert.Equal(t, []string{"/profile"}, readSafeDirectories(t.Context(), env, dir))
+	})
+
 	t.Run("no global paths configured preserves system trust", func(t *testing.T) {
 		dir := t.TempDir()
 		systemCfg := filepath.Join(dir, "system")
