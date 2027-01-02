@@ -364,15 +364,16 @@ func readSafeDirectoryScope(
 	if scope == "global" && !hasGitConfig && !hasGlobalOverride {
 		globalPaths := paths
 		if len(globalPaths) == 0 {
-			var ok bool
-			globalPaths, ok = discoverGlobalConfigPaths(ctx, env, dir)
-			if !ok {
-				globalPaths = nil
+			var err error
+			globalPaths, err = discoverGlobalConfigPaths(ctx, env, dir)
+			if err != nil {
+				return nil, false, err
 			}
 		}
-		if len(globalPaths) > 0 {
-			return readSafeDirectoryFiles(ctx, env, dir, globalPaths)
+		if len(globalPaths) == 0 {
+			return nil, false, nil
 		}
+		return readSafeDirectoryFiles(ctx, env, dir, globalPaths)
 	}
 	out, err := safeDirectoryOutput(ctx, env, dir,
 		"config", "--"+scope, "--includes", "-z", "--get-regexp", safeDirectoryKeys)
@@ -380,13 +381,29 @@ func readSafeDirectoryScope(
 	return entries, includes, err
 }
 
-func discoverGlobalConfigPaths(ctx context.Context, env []string, dir string) ([]string, bool) {
-	if configPathsReusable(env) {
+func globalPathsDiscoverableWithGit(env []string) bool {
+	home, _ := envValue(env, "HOME")
+	xdg, _ := envValue(env, "XDG_CONFIG_HOME")
+	for _, path := range []string{home, xdg} {
+		if strings.ContainsAny(path, "\r\n") || hasParentComponent(path) {
+			return false
+		}
+	}
+	return true
+}
+
+func discoverGlobalConfigPaths(ctx context.Context, env []string, dir string) ([]string, error) {
+	if globalPathsDiscoverableWithGit(env) {
 		out, err := safeDirectoryOutput(ctx, env, dir, "var", "GIT_CONFIG_GLOBAL")
 		if err != nil {
-			return nil, false
+			if IsExitCode(err, 1) {
+				// Git exits 1 when no global config paths exist (for example,
+				// neither HOME nor XDG_CONFIG_HOME is set).
+				return nil, nil
+			}
+			return nil, fmt.Errorf("%w: %w", errGlobalReadFailed, err)
 		}
-		return strings.FieldsFunc(string(out), isLineBreak), true
+		return strings.FieldsFunc(string(out), isLineBreak), nil
 	}
 	home, hasHome := envValue(env, "HOME")
 	xdg, hasXDG := envValue(env, "XDG_CONFIG_HOME")
@@ -400,10 +417,36 @@ func discoverGlobalConfigPaths(ctx context.Context, env []string, dir string) ([
 	if hasHome && home != "" {
 		paths = append(paths, appendRawPath(home, ".gitconfig"))
 	}
-	if len(paths) == 0 {
-		return nil, false
+	return paths, nil
+}
+
+func anchorRawPath(dir, path string) (string, error) {
+	if runtime.GOOS == "windows" && dir == "" && (filepath.VolumeName(path) != "" || strings.HasPrefix(path, `\`) || strings.HasPrefix(path, "/")) {
+		return filepath.Abs(path)
 	}
-	return paths, true
+	base := dir
+	if base == "" {
+		var err error
+		base, err = os.Getwd()
+		if err != nil {
+			return "", err
+		}
+	} else if !filepath.IsAbs(base) {
+		if runtime.GOOS == "windows" && (filepath.VolumeName(base) != "" || strings.HasPrefix(base, `\`) || strings.HasPrefix(base, "/")) {
+			var err error
+			base, err = filepath.Abs(base)
+			if err != nil {
+				return "", err
+			}
+		} else {
+			wd, err := os.Getwd()
+			if err != nil {
+				return "", err
+			}
+			base = appendRawPath(wd, base)
+		}
+	}
+	return appendRawPath(base, path), nil
 }
 
 func appendRawPath(base string, elems ...string) string {
@@ -442,36 +485,21 @@ func readSafeDirectoryFiles(
 	candidates := make([]string, 0, len(paths))
 	for _, path := range paths {
 		if !filepath.IsAbs(path) {
-			base := dir
-			if base == "" {
-				var err error
-				base, err = os.Getwd()
-				if err != nil {
-					return fail(err)
-				}
-			} else if !filepath.IsAbs(base) {
-				if runtime.GOOS == "windows" && (filepath.VolumeName(base) != "" || strings.HasPrefix(base, `\`) || strings.HasPrefix(base, "/")) {
-					var err error
-					base, err = filepath.Abs(base)
-					if err != nil {
-						return fail(err)
-					}
-				} else {
-					wd, err := os.Getwd()
-					if err != nil {
-						return fail(err)
-					}
-					base = appendRawPath(wd, base)
-				}
+			var err error
+			// Relative include paths would resolve against the wrapper file's
+			// directory; anchor to an absolute base without cleaning raw ..
+			// components in dir or path.
+			path, err = anchorRawPath(dir, path)
+			if err != nil {
+				return fail(err)
 			}
-			// Relative include paths would resolve against os.TempDir; anchor
-			// to an absolute base without cleaning raw .. components in dir or path.
-			path = appendRawPath(base, path)
 		}
 		candidates = append(candidates, path)
 	}
 	var existing []string
-	var statErr error
+	var out []byte
+	var wrapPath, wrapResolved string
+	var readErr error
 	if !evaluateFilesystem(ctx, func(checkCtx context.Context) {
 		for _, path := range candidates {
 			if checkCtx.Err() != nil {
@@ -482,7 +510,7 @@ func readSafeDirectoryFiles(
 				continue
 			}
 			if err != nil {
-				statErr = err
+				readErr = err
 				return
 			}
 			if info.Mode().IsRegular() {
@@ -491,18 +519,81 @@ func readSafeDirectoryFiles(
 					continue
 				}
 				if openErr != nil {
-					statErr = openErr
+					readErr = openErr
 					return
 				}
 				_ = file.Close()
 			}
 			existing = append(existing, path)
 		}
+		if len(existing) < 2 || checkCtx.Err() != nil {
+			return
+		}
+		wrap, err := os.CreateTemp("", "kit-gitconfig-*")
+		if err != nil {
+			readErr = err
+			return
+		}
+		createdPath := wrap.Name()
+		closed := false
+		defer func() {
+			if !closed {
+				_ = wrap.Close()
+			}
+			_ = os.Remove(createdPath)
+		}()
+		if checkCtx.Err() != nil {
+			return
+		}
+		if !filepath.IsAbs(createdPath) {
+			absPath, absErr := anchorRawPath("", createdPath)
+			if absErr != nil {
+				readErr = absErr
+				return
+			}
+			createdPath = absPath
+		}
+		var buf strings.Builder
+		buf.WriteString("[include]\n")
+		for _, p := range existing {
+			buf.WriteString("\tpath = \"")
+			buf.WriteString(escapeGitConfigString(p))
+			buf.WriteString("\"\n")
+		}
+		if _, err := wrap.WriteString(buf.String()); err != nil {
+			readErr = err
+			return
+		}
+		closed = true
+		if err := wrap.Close(); err != nil {
+			readErr = err
+			return
+		}
+		if checkCtx.Err() != nil {
+			return
+		}
+		wrapPath = createdPath
+		wrapResolved = createdPath
+		if resolved, err := filepath.EvalSymlinks(createdPath); err == nil {
+			wrapResolved = resolved
+		}
+		if checkCtx.Err() != nil {
+			return
+		}
+		cmd := gitCommand(checkCtx, true,
+			"config", "--file", createdPath, "--includes", "--show-origin", "-z", "--get-regexp", safeDirectoryKeys)
+		cmd.Env, cmd.Dir = env, dir
+		cmdOut, err := cmd.Output()
+		if err != nil {
+			readErr = &GitError{Err: err}
+			return
+		}
+		out = cmdOut
 	}) {
 		return nil, false, errFilesystemAbandoned
 	}
-	if statErr != nil {
-		return fail(statErr)
+	if readErr != nil && !IsExitCode(readErr, 1) {
+		return fail(readErr)
 	}
 	if len(existing) == 0 {
 		return nil, false, nil
@@ -516,32 +607,7 @@ func readSafeDirectoryFiles(
 		entries, includes := decodeSafeDirectoryOutput(out)
 		return entries, includes, nil
 	}
-	wrap, err := os.CreateTemp("", "kit-gitconfig-*")
-	if err != nil {
-		return fail(err)
-	}
-	wrapPath := wrap.Name()
-	defer func() { _ = os.Remove(wrapPath) }()
-	var buf strings.Builder
-	buf.WriteString("[include]\n")
-	for _, p := range existing {
-		buf.WriteString("\tpath = \"")
-		buf.WriteString(escapeGitConfigString(p))
-		buf.WriteString("\"\n")
-	}
-	if _, err := wrap.WriteString(buf.String()); err != nil {
-		_ = wrap.Close()
-		return fail(err)
-	}
-	if err := wrap.Close(); err != nil {
-		return fail(err)
-	}
-	out, err := safeDirectoryOutput(ctx, env, dir,
-		"config", "--file", wrapPath, "--includes", "--show-origin", "-z", "--get-regexp", safeDirectoryKeys)
-	if err != nil && !IsExitCode(err, 1) {
-		return fail(err)
-	}
-	entries, includes := decodeSafeDirectoryOriginOutput(out, wrapPath)
+	entries, includes := decodeSafeDirectoryOriginOutput(out, wrapPath, wrapResolved)
 	return entries, includes, nil
 }
 
@@ -569,14 +635,12 @@ func escapeGitConfigString(s string) string {
 	return b.String()
 }
 
-func decodeSafeDirectoryOriginOutput(out []byte, ignoreOriginPath string) ([]string, bool) {
+func decodeSafeDirectoryOriginOutput(out []byte, ignoreOriginPath, ignoreOriginResolved string) ([]string, bool) {
 	var entries []string
 	includes := false
+	ignoreRaw := filepath.ToSlash(ignoreOriginPath)
 	ignoreSlash := filepath.ToSlash(filepath.Clean(ignoreOriginPath))
-	ignoreResolved := ignoreSlash
-	if resolved, err := filepath.EvalSymlinks(ignoreOriginPath); err == nil {
-		ignoreResolved = filepath.ToSlash(filepath.Clean(resolved))
-	}
+	ignoreResolved := filepath.ToSlash(filepath.Clean(ignoreOriginResolved))
 	sameOrigin := func(a, b string) bool {
 		if runtime.GOOS == "windows" {
 			return strings.EqualFold(a, b)
@@ -595,8 +659,9 @@ func decodeSafeDirectoryOriginOutput(out []byte, ignoreOriginPath string) ([]str
 			continue
 		}
 		if filePath, ok := strings.CutPrefix(origin, "file:"); ok {
+			raw := filepath.ToSlash(filePath)
 			cleaned := filepath.ToSlash(filepath.Clean(filePath))
-			if sameOrigin(cleaned, ignoreSlash) || sameOrigin(cleaned, ignoreResolved) {
+			if sameOrigin(raw, ignoreRaw) || sameOrigin(cleaned, ignoreSlash) || sameOrigin(cleaned, ignoreResolved) {
 				continue
 			}
 		}

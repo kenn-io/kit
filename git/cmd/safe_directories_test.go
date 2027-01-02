@@ -3,6 +3,7 @@ package gitcmd
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,7 +24,11 @@ import (
 func TestCachedTrustFilesystemBound(t *testing.T) {
 	for _, mode := range []string{"cancel", "timeout", "contention"} {
 		t.Run(mode, func(t *testing.T) {
-			probePaths := []string{filepath.Join(t.TempDir(), "a"), filepath.Join(t.TempDir(), "b")}
+			probeDir := t.TempDir()
+			probePaths := []string{filepath.Join(probeDir, "a"), filepath.Join(probeDir, "b")}
+			for _, p := range probePaths {
+				require.NoError(t, os.WriteFile(p, []byte("[safe]\n directory = /a\n"), 0o600))
+			}
 			synctest.Test(t, func(t *testing.T) {
 				originalAdmission := safeDirectoryFilesystem
 				safeDirectoryFilesystem = &safeDirectoryFilesystemAdmission{}
@@ -189,6 +194,122 @@ func TestFailedCombinedGlobalReadDiscardsSystemTrust(t *testing.T) {
 	assert.Empty(t, gitConfigValues(strings.Join(coldRunner.Command(t.Context(), dir, "status").Env, "\n"), "safe.directory"))
 	assert.Empty(t, gitConfigValues(strings.Join(warmRunner.Command(t.Context(), dir, "status").Env, "\n"), "safe.directory"))
 	assert.Empty(t, readSafeDirectories(t.Context(), env, dir))
+}
+
+func TestRelativeTempDirPreservesHomeRevocation(t *testing.T) {
+	base := t.TempDir()
+	workDir := filepath.Join(base, "work")
+	repoDir := filepath.Join(base, "other-repo")
+	relTmp := filepath.Join(workDir, "reltmp")
+	systemCfg := filepath.Join(base, "system")
+	home := filepath.Join(base, "home")
+	xdg := filepath.Join(base, "xdg")
+	extra := filepath.Join(base, "extra")
+	for _, d := range []string{workDir, repoDir, relTmp, home, filepath.Join(xdg, "git")} {
+		require.NoError(t, os.MkdirAll(d, 0o700))
+	}
+	require.NoError(t, os.WriteFile(systemCfg, []byte("[safe]\n directory = /revoked\n"), 0o600))
+	require.NoError(t, os.WriteFile(extra, []byte("[safe]\n directory = /from-xdg\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(xdg, "git", "config"), []byte("[include]\n path = "+filepath.ToSlash(extra)+"\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[safe]\n directory =\n"), 0o600))
+
+	t.Chdir(workDir)
+	t.Setenv("TMPDIR", "reltmp")
+	t.Setenv("TMP", "reltmp")
+	t.Setenv("TEMP", "reltmp")
+
+	env := slices.DeleteFunc(safeDirectoryTestEnv(t, ""), func(entry string) bool {
+		key, _, _ := strings.Cut(entry, "=")
+		return strings.EqualFold(key, "GIT_CONFIG_GLOBAL") ||
+			strings.EqualFold(key, "GIT_CONFIG_NOSYSTEM") ||
+			strings.EqualFold(key, "GIT_CONFIG_SYSTEM") ||
+			strings.EqualFold(key, "HOME") ||
+			strings.EqualFold(key, "XDG_CONFIG_HOME")
+	})
+	env = append(env, "GIT_CONFIG_SYSTEM="+systemCfg, "HOME="+home, "XDG_CONFIG_HOME="+xdg)
+
+	runner := New()
+	runner.Env = slices.Clone(env)
+	for range 3 {
+		cmd := runner.Command(t.Context(), repoDir, "status")
+		assert.Equal(t, []string{"/revoked", "/from-xdg", ""}, gitConfigValues(strings.Join(cmd.Env, "\n"), "safe.directory"))
+	}
+	assert.Equal(t, []string{"/revoked", "/from-xdg", ""}, readSafeDirectories(t.Context(), env, repoDir))
+
+	leftovers, err := os.ReadDir(relTmp)
+	require.NoError(t, err)
+	assert.Empty(t, leftovers)
+
+	if runtime.GOOS != "windows" {
+		realParent := filepath.Join(workDir, "real-tmp-parent")
+		realSub := filepath.Join(realParent, "sub")
+		require.NoError(t, os.MkdirAll(realSub, 0o700))
+		require.NoError(t, os.Symlink(realSub, filepath.Join(workDir, "tmp-link")))
+		t.Setenv("TMPDIR", filepath.Join("tmp-link", ".."))
+		assert.Equal(t, []string{"/revoked", "/from-xdg", ""}, readSafeDirectories(t.Context(), env, repoDir))
+	}
+}
+
+func TestGlobalDiscoveryFailureDiscardsSystemTrust(t *testing.T) {
+	baseEnv := func(t *testing.T, systemCfg string) []string {
+		t.Helper()
+		env := slices.DeleteFunc(safeDirectoryTestEnv(t, ""), func(entry string) bool {
+			key, _, _ := strings.Cut(entry, "=")
+			return strings.EqualFold(key, "GIT_CONFIG_GLOBAL") ||
+				strings.EqualFold(key, "GIT_CONFIG_NOSYSTEM") ||
+				strings.EqualFold(key, "GIT_CONFIG_SYSTEM") ||
+				strings.EqualFold(key, "HOME") ||
+				strings.EqualFold(key, "HOMEDRIVE") ||
+				strings.EqualFold(key, "HOMEPATH") ||
+				strings.EqualFold(key, "USERPROFILE") ||
+				strings.EqualFold(key, "XDG_CONFIG_HOME")
+		})
+		return append(env, "GIT_CONFIG_SYSTEM="+systemCfg)
+	}
+
+	t.Run("git var failure discards system trust", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("requires POSIX wrapper script")
+		}
+		realGit, err := exec.LookPath("git")
+		require.NoError(t, err)
+
+		dir := t.TempDir()
+		systemCfg := filepath.Join(dir, "system")
+		home := filepath.Join(dir, "home")
+		xdg := filepath.Join(dir, "xdg")
+		require.NoError(t, os.MkdirAll(home, 0o700))
+		require.NoError(t, os.MkdirAll(filepath.Join(xdg, "git"), 0o700))
+		require.NoError(t, os.WriteFile(systemCfg, []byte("[safe]\n directory = /system\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(xdg, "git", "config"), []byte("[safe]\n directory =\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[safe]\n directory = /home\n"), 0o600))
+
+		binDir := t.TempDir()
+		wrapper := filepath.Join(binDir, "git")
+		script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"var\" ] && [ \"$2\" = \"GIT_CONFIG_GLOBAL\" ]; then\n  echo 'fatal: simulated discovery failure' >&2\n  exit 128\nfi\nexec %q \"$@\"\n", realGit)
+		require.NoError(t, os.WriteFile(wrapper, []byte(script), 0o700))
+		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		env := append(baseEnv(t, systemCfg), "HOME="+home, "XDG_CONFIG_HOME="+xdg)
+		runner := New()
+		runner.Env = slices.Clone(env)
+		assert.Empty(t, gitConfigValues(strings.Join(runner.Command(t.Context(), dir, "status").Env, "\n"), "safe.directory"))
+		assert.Empty(t, readSafeDirectories(t.Context(), env, dir))
+	})
+
+	t.Run("no global paths configured preserves system trust", func(t *testing.T) {
+		dir := t.TempDir()
+		systemCfg := filepath.Join(dir, "system")
+		require.NoError(t, os.WriteFile(systemCfg, []byte("[safe]\n directory = /system\n"), 0o600))
+
+		env := baseEnv(t, systemCfg)
+		runner := New()
+		runner.Env = slices.Clone(env)
+		for range 3 {
+			assert.Equal(t, []string{"/system"}, runner.trust.read(t.Context(), runner.Env, dir))
+		}
+		assert.Equal(t, []string{"/system"}, gitConfigValues(strings.Join(runner.Command(t.Context(), dir, "status").Env, "\n"), "safe.directory"))
+	})
 }
 
 func TestUnreachableGlobalConfigPreservesSystemTrust(t *testing.T) {
