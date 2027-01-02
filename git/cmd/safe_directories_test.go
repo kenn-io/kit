@@ -299,7 +299,7 @@ func TestGlobalDiscoveryFailureDiscardsSystemTrust(t *testing.T) {
 		_, _, runErr := runner.Run(t.Context(), dir, nil, "status")
 		require.Error(t, runErr)
 		assert.True(t, IsExitCode(runErr, 128))
-		assert.ErrorIs(t, runErr, errGlobalReadFailed)
+		require.ErrorIs(t, runErr, errGlobalReadFailed)
 		assert.Contains(t, runErr.Error(), "simulated discovery failure")
 		assert.Contains(t, runErr.Error(), "dubious ownership")
 	})
@@ -341,7 +341,7 @@ func TestGlobalDiscoveryFailureDiscardsSystemTrust(t *testing.T) {
 		_, _, runErr := runner.Run(t.Context(), dir, nil, "status")
 		require.Error(t, runErr)
 		assert.True(t, IsExitCode(runErr, 128))
-		assert.ErrorIs(t, runErr, errGlobalReadFailed)
+		require.ErrorIs(t, runErr, errGlobalReadFailed)
 		assert.Contains(t, runErr.Error(), "exit status 1")
 		assert.Contains(t, runErr.Error(), "dubious ownership")
 
