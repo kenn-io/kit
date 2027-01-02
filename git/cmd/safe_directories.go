@@ -395,15 +395,16 @@ func globalPathsDiscoverableWithGit(env []string) bool {
 func discoverGlobalConfigPaths(ctx context.Context, env []string, dir string) ([]string, error) {
 	if globalPathsDiscoverableWithGit(env) {
 		out, err := safeDirectoryOutput(ctx, env, dir, "var", "GIT_CONFIG_GLOBAL")
-		if err != nil {
-			if IsExitCode(err, 1) {
-				// Git exits 1 when no global config paths exist (for example,
-				// neither HOME nor XDG_CONFIG_HOME is set).
-				return nil, nil
-			}
+		switch {
+		case err == nil:
+			return strings.FieldsFunc(string(out), isLineBreak), nil
+		case IsExitCode(err, 1):
+			return nil, nil // No global config paths.
+		case IsExitCode(err, 129):
+			// Git doesn't recognize the variable. Use the environment paths below.
+		default:
 			return nil, fmt.Errorf("%w: %w", errGlobalReadFailed, err)
 		}
-		return strings.FieldsFunc(string(out), isLineBreak), nil
 	}
 	home, hasHome := envValue(env, "HOME")
 	xdg, hasXDG := envValue(env, "XDG_CONFIG_HOME")

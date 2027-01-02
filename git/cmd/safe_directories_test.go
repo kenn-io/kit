@@ -250,7 +250,7 @@ func TestRelativeTempDirPreservesHomeRevocation(t *testing.T) {
 	}
 }
 
-func TestGlobalDiscoveryFailureDiscardsSystemTrust(t *testing.T) {
+func TestGlobalConfigDiscovery(t *testing.T) {
 	baseEnv := func(t *testing.T, systemCfg string) []string {
 		t.Helper()
 		env := slices.DeleteFunc(safeDirectoryTestEnv(t, ""), func(entry string) bool {
@@ -267,7 +267,7 @@ func TestGlobalDiscoveryFailureDiscardsSystemTrust(t *testing.T) {
 		return append(env, "GIT_CONFIG_SYSTEM="+systemCfg)
 	}
 
-	t.Run("git var failure discards system trust", func(t *testing.T) {
+	t.Run("git var exit codes", func(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			t.Skip("requires POSIX wrapper script")
 		}
@@ -286,15 +286,29 @@ func TestGlobalDiscoveryFailureDiscardsSystemTrust(t *testing.T) {
 
 		binDir := t.TempDir()
 		wrapper := filepath.Join(binDir, "git")
-		script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"var\" ] && [ \"$2\" = \"GIT_CONFIG_GLOBAL\" ]; then\n  echo 'fatal: simulated discovery failure' >&2\n  exit 128\nfi\nexec %q \"$@\"\n", realGit)
+		script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"var\" ] && [ \"$2\" = \"GIT_CONFIG_GLOBAL\" ]; then\n  exit \"$PROBE_EXIT\"\nfi\nexec %q \"$@\"\n", realGit)
 		require.NoError(t, os.WriteFile(wrapper, []byte(script), 0o700))
 		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 		env := append(baseEnv(t, systemCfg), "HOME="+home, "XDG_CONFIG_HOME="+xdg)
-		runner := New()
-		runner.Env = slices.Clone(env)
-		assert.Empty(t, gitConfigValues(strings.Join(runner.Command(t.Context(), dir, "status").Env, "\n"), "safe.directory"))
-		assert.Empty(t, readSafeDirectories(t.Context(), env, dir))
+		for _, tc := range []struct {
+			name string
+			exit string
+			want []string
+		}{
+			{"failure discards system trust", "128", nil},
+			{"unknown variable uses both global files", "129", []string{"/system", "", "/home"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				runner := New()
+				runner.Env = append(slices.Clone(env), "PROBE_EXIT="+tc.exit)
+				for range 2 {
+					cmd := runner.Command(t.Context(), dir, "status")
+					assert.Equal(t, tc.want, gitConfigValues(strings.Join(cmd.Env, "\n"), "safe.directory"))
+				}
+				assert.Equal(t, tc.want, readSafeDirectories(t.Context(), runner.Env, dir))
+			})
+		}
 	})
 
 	t.Run("no global paths configured preserves system trust", func(t *testing.T) {
