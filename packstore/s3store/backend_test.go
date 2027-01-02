@@ -2,7 +2,11 @@ package s3store
 
 import (
 	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"strconv"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -187,4 +191,57 @@ func TestMissingBucketIsNotAMissingObject(t *testing.T) {
 			assert.Equal(t, code == "NoSuchKey", errors.Is(err, packstore.ErrPhysicalMissing))
 		})
 	}
+}
+
+func TestNewSuppressesChecksumValidationSkippedLog(t *testing.T) {
+	content := []byte("loose payload without s3 checksum header")
+	hash := hashOf(content)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(content)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(content)
+	}))
+	t.Cleanup(server.Close)
+
+	origStderr := os.Stderr
+	readPipe, writePipe, err := os.Pipe()
+	require.NoError(t, err)
+	os.Stderr = writePipe
+	t.Cleanup(func() {
+		os.Stderr = origStderr
+		_ = writePipe.Close()
+		_ = readPipe.Close()
+	})
+
+	cfg := testConfig()
+	cfg.Endpoint = server.URL
+	cfg.AllowInsecureTransport = true
+	cfg.ForcePathStyle = true
+	owner := packstore.Ownership{
+		Format: packstore.OwnershipFormatV1,
+		Vault:  "test-vault",
+		Store:  "archive",
+		Epoch:  "epoch-1",
+	}
+	cfg.ExpectedOwnership = &owner
+
+	backend, err := New(t.Context(), cfg)
+	require.NoError(t, err)
+	assert.True(t, backend.client.Options().DisableLogOutputChecksumValidationSkipped)
+
+	stream, _, err := backend.OpenLoose(t.Context(), hash, packstore.LooseLocation{
+		Encoding:    packstore.LooseEncodingRaw,
+		LogicalSize: int64(len(content)),
+		StoredSize:  int64(len(content)),
+	})
+	require.NoError(t, err)
+	got, err := io.ReadAll(stream)
+	require.NoError(t, errors.Join(err, stream.Close()))
+	assert.Equal(t, content, got)
+
+	os.Stderr = origStderr
+	require.NoError(t, writePipe.Close())
+	logged, err := io.ReadAll(readPipe)
+	require.NoError(t, err)
+	assert.Empty(t, string(logged))
 }

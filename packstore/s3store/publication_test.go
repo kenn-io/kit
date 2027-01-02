@@ -1044,3 +1044,147 @@ func TestMultipartPublishRejectsSourceErrorWithFinalBytes(t *testing.T) {
 		})
 	}
 }
+
+func TestLooseMaxBytesReportsBlobTooLargeAndContentMismatch(t *testing.T) {
+	owner := packstore.Ownership{
+		Format: packstore.OwnershipFormatV1,
+		Vault:  "test-vault",
+		Store:  "archive",
+		Epoch:  "epoch-1",
+	}
+	marker, err := packstore.MarshalOwnership(owner)
+	require.NoError(t, err)
+	content := []byte("too large")
+	hash := hashOf(content)
+
+	newBackend := func() *Backend {
+		backend := newHTTPBackend(packstore.DefaultLimits(), func(request *http.Request) (*http.Response, error) {
+			query := request.URL.Query()
+			switch {
+			case request.Method == http.MethodGet:
+				header := make(http.Header)
+				header.Set("Content-Length", strconv.Itoa(len(marker)))
+				return &http.Response{
+					StatusCode: http.StatusOK, Header: header,
+					Body:          io.NopCloser(bytes.NewReader(marker)),
+					ContentLength: int64(len(marker)), Request: request,
+				}, nil
+			case request.Method == http.MethodPost && query.Has("uploads"):
+				return xmlResponse(request, http.StatusOK,
+					`<InitiateMultipartUploadResult><Bucket>test-bucket</Bucket><Key>loose/test</Key>`+
+						`<UploadId>upload-1</UploadId></InitiateMultipartUploadResult>`), nil
+			case request.Method == http.MethodDelete && query.Get("uploadId") == "upload-1":
+				return xmlResponse(request, http.StatusNoContent, ""), nil
+			default:
+				return xmlResponse(request, http.StatusInternalServerError,
+					`<Error><Code>UnexpectedRequest</Code></Error>`), nil
+			}
+		})
+		backend.setOwnership(owner, `"owner-etag"`)
+		return backend
+	}
+
+	tests := []struct {
+		name       string
+		run        func(*Backend) error
+		wantActual uint64
+		wantLimit  uint64
+	}{
+		{
+			name: "publish streaming exceeds MaxBytes",
+			run: func(b *Backend) error {
+				_, err := b.PublishLoose(t.Context(), hash, bytes.NewReader(content), packstore.PublishOptions{MaxBytes: 3})
+				return err
+			},
+			wantActual: 4,
+			wantLimit:  3,
+		},
+		{
+			name: "publish known size exceeds MaxBytes",
+			run: func(b *Backend) error {
+				_, err := b.PublishLoose(t.Context(), hash, bytes.NewReader(content), packstore.PublishOptions{
+					ExpectedSize: int64(len(content)), SizeKnown: true, MaxBytes: 3,
+				})
+				return err
+			},
+			wantActual: uint64(len(content)),
+			wantLimit:  3,
+		},
+		{
+			name: "repair known size exceeds MaxBytes",
+			run: func(b *Backend) error {
+				_, err := b.RepairLoose(t.Context(), hash, bytes.NewReader(content), packstore.PublishOptions{
+					ExpectedSize: int64(len(content)), SizeKnown: true, MaxBytes: 3,
+				})
+				return err
+			},
+			wantActual: uint64(len(content)),
+			wantLimit:  3,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.run(newBackend())
+			require.ErrorIs(t, err, packstore.ErrContentMismatch)
+			require.ErrorIs(t, err, packstore.ErrBlobTooLarge)
+			limit, ok := errors.AsType[*packstore.LimitError](err)
+			require.True(t, ok)
+			assert.Equal(t, packstore.LimitBlobRawBytes, limit.Dimension)
+			assert.Equal(t, tt.wantActual, limit.Actual)
+			assert.Equal(t, tt.wantLimit, limit.Limit)
+		})
+	}
+}
+
+func TestPublishLooseDoesNotRelabelUpstreamLimitErrorAsMismatch(t *testing.T) {
+	owner := packstore.Ownership{
+		Format: packstore.OwnershipFormatV1,
+		Vault:  "test-vault",
+		Store:  "archive",
+		Epoch:  "epoch-1",
+	}
+	marker, err := packstore.MarshalOwnership(owner)
+	require.NoError(t, err)
+	backend := newHTTPBackend(packstore.DefaultLimits(), func(request *http.Request) (*http.Response, error) {
+		query := request.URL.Query()
+		switch {
+		case request.Method == http.MethodGet:
+			header := make(http.Header)
+			header.Set("Content-Length", strconv.Itoa(len(marker)))
+			return &http.Response{
+				StatusCode: http.StatusOK, Header: header,
+				Body:          io.NopCloser(bytes.NewReader(marker)),
+				ContentLength: int64(len(marker)), Request: request,
+			}, nil
+		case request.Method == http.MethodPost && query.Has("uploads"):
+			return xmlResponse(request, http.StatusOK,
+				`<InitiateMultipartUploadResult><Bucket>test-bucket</Bucket><Key>loose/test</Key>`+
+					`<UploadId>upload-1</UploadId></InitiateMultipartUploadResult>`), nil
+		case request.Method == http.MethodDelete && query.Get("uploadId") == "upload-1":
+			return xmlResponse(request, http.StatusNoContent, ""), nil
+		default:
+			return xmlResponse(request, http.StatusInternalServerError,
+				`<Error><Code>UnexpectedRequest</Code></Error>`), nil
+		}
+	})
+	backend.setOwnership(owner, `"owner-etag"`)
+
+	upstreamErr := &packstore.LimitError{
+		Dimension: packstore.LimitPackFooterBytes,
+		Actual:    9,
+		Limit:     8,
+	}
+	_, err = backend.PublishLoose(
+		t.Context(),
+		hashOf([]byte("ignored")),
+		&failingRangeBody{err: upstreamErr},
+		packstore.PublishOptions{},
+	)
+
+	require.ErrorIs(t, err, packstore.ErrBlobTooLarge)
+	require.NotErrorIs(t, err, packstore.ErrContentMismatch)
+	limit, ok := errors.AsType[*packstore.LimitError](err)
+	require.True(t, ok)
+	assert.Equal(t, packstore.LimitPackFooterBytes, limit.Dimension)
+}

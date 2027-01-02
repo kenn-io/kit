@@ -3013,3 +3013,75 @@ func (r *boundedChunkReader) Read(p []byte) (int, error) {
 	}
 	return r.r.Read(p)
 }
+
+func TestLooseMaxBytesReportsBlobTooLargeAndContentMismatch(t *testing.T) {
+	content := []byte("0123456789")
+	hash := hashForTest(content)
+	store := newLooseStoreForTest(t, StagingStoreDirectory)
+
+	tests := []struct {
+		name       string
+		run        func() error
+		wantActual uint64
+		wantLimit  uint64
+	}{
+		{
+			name: "Write streaming",
+			run: func() error {
+				_, err := store.Write(t.Context(), bytes.NewReader(content), WriteOptions{
+					Durability: AtomicPublication, Dedup: VerifyFullHash, MaxBytes: 4,
+				})
+				return err
+			},
+			wantActual: 5,
+			wantLimit:  4,
+		},
+		{
+			name: "Write known size",
+			run: func() error {
+				_, err := store.Write(t.Context(), bytes.NewReader(content), WriteOptions{
+					Durability: AtomicPublication, Dedup: VerifyFullHash,
+					ExpectedSize: int64(len(content)), SizeKnown: true, MaxBytes: 4,
+				})
+				return err
+			},
+			wantActual: uint64(len(content)),
+			wantLimit:  4,
+		},
+		{
+			name: "WriteBytes",
+			run: func() error {
+				_, err := store.WriteBytes(t.Context(), content, WriteOptions{
+					Durability: AtomicPublication, Dedup: VerifyFullHash, MaxBytes: 4,
+				})
+				return err
+			},
+			wantActual: uint64(len(content)),
+			wantLimit:  4,
+		},
+		{
+			name: "Repair",
+			run: func() error {
+				_, err := store.Repair(t.Context(), bytes.NewReader(content), LooseIdentity{
+					Hash: hash, Size: int64(len(content)),
+				}, RepairOptions{Durability: AtomicPublication, MaxBytes: 4})
+				return err
+			},
+			wantActual: uint64(len(content)),
+			wantLimit:  4,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.run()
+			require.ErrorIs(t, err, ErrContentMismatch)
+			require.ErrorIs(t, err, ErrBlobTooLarge)
+			limit, ok := errors.AsType[*LimitError](err)
+			require.True(t, ok)
+			assert.Equal(t, LimitBlobRawBytes, limit.Dimension)
+			assert.Equal(t, tt.wantActual, limit.Actual)
+			assert.Equal(t, tt.wantLimit, limit.Limit)
+		})
+	}
+}

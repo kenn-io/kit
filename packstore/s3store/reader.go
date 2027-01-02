@@ -162,7 +162,7 @@ func (b *Backend) downloadPackRanges(
 		}
 		return nil, "", errors.Join(packstore.ErrPhysicalCorrupt, limitErr)
 	}
-	staged, err := createPrivateTemp("kit-s3-pack-range-*")
+	staged, err := createPackRangeTemp("kit-s3-pack-range-*")
 	if err != nil {
 		return nil, "", fmt.Errorf("s3store: create pack read staging: %w", err)
 	}
@@ -175,35 +175,52 @@ func (b *Backend) downloadPackRanges(
 	}()
 	for start := int64(0); start < *head.ContentLength; start += rangeChunkBytes {
 		end := min(start+rangeChunkBytes, *head.ContentLength) - 1
-		body, err := s3io.OpenRange(ctx, b.client, b.bucket, b.keys.pack(packID), "", start, end-start+1)
+		expected := end - start + 1
+		body, err := s3io.OpenRange(ctx, b.client, b.bucket, b.keys.pack(packID), "", start, expected)
 		if err != nil {
 			if errors.Is(err, s3io.ErrRangeResponse) {
 				return nil, "", errors.Join(packstore.ErrPhysicalCorrupt, err)
 			}
 			return nil, "", classifyError("read pack range", err)
 		}
-		written, copyErr := io.CopyN(staged, body, end-start+1)
+		tracker := &writeErrorTracker{dst: staged}
+		written, copyErr := io.Copy(tracker, body)
 		closeErr := body.Close()
-		if copyErr != nil || closeErr != nil || written != end-start+1 {
+		if tracker.err != nil {
+			return nil, "", errors.Join(fmt.Errorf("s3store: stage pack range: %w", tracker.err), closeErr)
+		}
+		if copyErr != nil || closeErr != nil || written != expected {
 			rangeErr := errors.Join(copyErr, closeErr)
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return nil, "", errors.Join(ctxErr, rangeErr)
 			}
-			if errors.Is(rangeErr, context.Canceled) ||
-				errors.Is(rangeErr, context.DeadlineExceeded) {
-				return nil, "", rangeErr
+			if rangeErr == nil {
+				rangeErr = fmt.Errorf("s3store: pack range returned %d bytes, expected %d", written, expected)
 			}
-			return nil, "", errors.Join(
-				packstore.ErrPhysicalCorrupt, rangeErr,
-				fmt.Errorf("s3store: pack range returned %d bytes, expected %d",
-					written, end-start+1),
-			)
+			return nil, "", classifyError("read pack range", rangeErr)
 		}
 	}
 	if _, err := staged.Seek(0, io.SeekStart); err != nil {
 		return nil, "", err
 	}
 	return staged, path, nil
+}
+
+var createPackRangeTemp = createPrivateTemp
+
+type writeErrorTracker struct {
+	dst io.Writer
+	err error
+}
+
+func (w *writeErrorTracker) Write(p []byte) (int, error) {
+	n, err := w.dst.Write(p)
+	if err != nil {
+		w.err = err
+	} else if n != len(p) {
+		w.err = io.ErrShortWrite
+	}
+	return n, err
 }
 
 func (b *Backend) packReaderOptions() pack.ReaderOptions {

@@ -85,6 +85,9 @@ func (b *Backend) ReplaceOwnership(
 	} else {
 		actual, etag, readErr := b.readOwnership(ctx)
 		if readErr != nil {
+			if isUnavailableOrCanceled(readErr) {
+				return readErr
+			}
 			return &packstore.OwnershipMismatchError{Expected: *expected, Err: readErr}
 		}
 		if actual != *expected {
@@ -95,7 +98,14 @@ func (b *Backend) ReplaceOwnership(
 	output, err := b.client.PutObject(ctx, input)
 	if err != nil {
 		if statusCode(err) == http.StatusPreconditionFailed {
-			actual, _, readErr := b.readOwnership(ctx)
+			actual, etag, readErr := b.readOwnership(ctx)
+			if readErr == nil && actual == next {
+				b.setOwnership(next, etag)
+				return nil
+			}
+			if isUnavailableOrCanceled(readErr) {
+				return readErr
+			}
 			if expected == nil {
 				return &packstore.OwnershipMismatchError{Actual: actual, Err: readErr}
 			}
@@ -118,6 +128,9 @@ func (b *Backend) requireOwnership(ctx context.Context) (packstore.Ownership, er
 	}
 	actual, etag, err := b.readOwnership(ctx)
 	if err != nil {
+		if isUnavailableOrCanceled(err) {
+			return packstore.Ownership{}, err
+		}
 		return packstore.Ownership{}, &packstore.OwnershipMismatchError{
 			Expected: *expected, Err: err,
 		}
@@ -129,6 +142,12 @@ func (b *Backend) requireOwnership(ctx context.Context) (packstore.Ownership, er
 	}
 	b.setOwnership(actual, etag)
 	return actual, nil
+}
+
+func isUnavailableOrCanceled(err error) bool {
+	return errors.Is(err, packstore.ErrStoreUnavailable) ||
+		errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded)
 }
 
 func classifyError(operation string, err error) error {
