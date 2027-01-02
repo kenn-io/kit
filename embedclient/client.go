@@ -265,13 +265,20 @@ func (c *Client) postBatch(ctx context.Context, inputs []encoded) ([][]float32, 
 // failure so callers do not skip a document when the model itself is broken.
 func (c *Client) checkModel(ctx context.Context, role embedconfig.Role, cause error) error {
 	_, err := retryCall(ctx, c.retry, false, func() ([][]float32, error) {
-		return c.post(ctx, []encoded{{role: role, text: "The quick brown fox jumps over the lazy dog."}})
+		return c.post(ctx, []encoded{c.probeInput(role)})
 	})
 	api, ok := errors.AsType[*APIError](err)
 	if errors.Is(err, ErrInvalidVector) || (ok && api.InputRejected()) {
 		return errors.Join(cause, ctx.Err())
 	}
 	return publicError(err)
+}
+
+// probeInput is a fixed sentence with role's affixes, so the probe has the
+// shape of a real input. prepare rejects other roles, so Format cannot fail.
+func (c *Client) probeInput(role embedconfig.Role) encoded {
+	text, _ := embedmodel.Format(role, "The quick brown fox jumps over the lazy dog.", c.roles)
+	return encoded{role: role, text: text}
 }
 
 // splitBatch posts inputs[:middle] and then inputs[middle:], each through
