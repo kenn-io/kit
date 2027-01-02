@@ -362,6 +362,34 @@ func TestPruneKeepsOldCopiesWhenReplacementIsDamaged(t *testing.T) {
 	}
 }
 
+func TestPruneKeepsOldCopiesWhenIndexHasTooManyEntries(t *testing.T) {
+	require := require.New(t)
+	r, manifest := buildVerifyFixture(t)
+	consolidatePruneFixture(t, r, 256<<10)
+	files := func(dir ...string) []string {
+		paths, err := filepath.Glob(r.Path(dir...))
+		require.NoError(err)
+		require.NotEmpty(paths)
+		return paths
+	}
+	indexes := files(indexesDirName, "*"+indexExt)
+	packs := files(packsDirName, "*", "*"+testPackExt)
+	known, err := r.LoadBlobIndex()
+	require.NoError(err)
+	originalLimit := maxIndexEntries
+	t.Cleanup(func() { maxIndexEntries = originalLimit })
+	maxIndexEntries = 1
+	require.Greater(len(known), 1)
+
+	result, err := Prune(t.Context(), r, newTestApp(), PruneOptions{})
+	require.ErrorContains(err, "index format holds at most 1")
+	require.NotEmpty(result.PacksToRemove)
+	require.Empty(result.RemovedPacks)
+	require.Equal(indexes, files(indexesDirName, "*"+indexExt))
+	require.Subset(files(packsDirName, "*", "*"+testPackExt), packs)
+	assertPrunedRestore(t, r, manifest.SnapshotID)
+}
+
 func TestPruneRefusesSymlinkedPackDirectory(t *testing.T) {
 	require := require.New(t)
 	r := initTestRepo(t)
