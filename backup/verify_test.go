@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -972,4 +973,40 @@ func TestVerifyReportsBadPageHashInEverySnapshot(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestVerifyNoLockOnReadOnlyRepo(t *testing.T) {
+	require := require.New(t)
+	ctx := t.Context()
+	r, _ := buildVerifyFixture(t)
+
+	_, err := Verify(ctx, r, newTestApp(), VerifyOptions{NoLock: true, ForceUnlock: true})
+	require.Error(err)
+
+	// Remove working directories that copy tools omit on read-only copies.
+	require.NoError(os.RemoveAll(r.Path(locksDirName)))
+	require.NoError(os.RemoveAll(r.Path(stagingDirName)))
+
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		require.NoError(os.Chmod(r.Root(), 0o500))
+		t.Cleanup(func() { _ = os.Chmod(r.Root(), 0o700) })
+
+		_, err = Verify(ctx, r, newTestApp(), VerifyOptions{Quick: true})
+		require.ErrorIs(err, os.ErrPermission)
+	}
+
+	quickRes, err := Verify(ctx, r, newTestApp(), VerifyOptions{Quick: true, NoLock: true})
+	require.NoError(err)
+	require.Empty(quickRes.Problems)
+	require.Len(quickRes.Snapshots, 1)
+
+	fullRes, err := Verify(ctx, r, newTestApp(), VerifyOptions{NoLock: true})
+	require.NoError(err)
+	require.Empty(fullRes.Problems)
+	require.Len(fullRes.Snapshots, 1)
+
+	_, statErr := os.Stat(r.Path(locksDirName))
+	require.ErrorIs(statErr, os.ErrNotExist, "NoLock verify must not create locks dir")
+	_, statErr = os.Stat(r.Path(stagingDirName))
+	require.ErrorIs(statErr, os.ErrNotExist, "NoLock verify must not create staging dir")
 }

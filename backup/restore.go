@@ -49,6 +49,11 @@ type RestoreOptions struct {
 	// the repository lives on a spinning disk or NAS share.
 	Jobs        int
 	ForceUnlock bool
+	// NoLock skips acquiring the shared repository lock. Use this only on a
+	// write-protected or immutable copy of a repository where no concurrent
+	// writer (create, forget, prune) can run; without a lock, a concurrent
+	// prune can remove packs while Restore is reading them.
+	NoLock bool
 	// SkipIntegrityCheck omits SQLite's full PRAGMA integrity_check after
 	// materialization. Database pages and content blobs remain SHA-256 verified,
 	// and restored application statistics are still compared with the manifest.
@@ -153,8 +158,8 @@ type RestoreResult struct {
 // compatible packs are durably published before one staged catalog replacement;
 // every fallback is durably restored loose before that authority change.
 //
-// It takes a SHARED repository lock: concurrent restores and verifies are
-// safe, a running create is not.
+// It takes a SHARED repository lock unless RestoreOptions.NoLock is set:
+// concurrent restores and verifies are safe, a running create is not.
 func Restore(ctx context.Context, r *Repo, app App, opts RestoreOptions) (res *RestoreResult, err error) {
 	start := time.Now()
 	if err := validatePackExtension(app.PackFileExtension()); err != nil {
@@ -169,6 +174,9 @@ func Restore(ctx context.Context, r *Repo, app App, opts RestoreOptions) (res *R
 	if opts.LooseCompression.MinBytes < 0 || opts.LooseCompression.MinSavingsPercent < 0 || opts.LooseCompression.MinSavingsPercent > 100 {
 		return nil, errors.New("backup: invalid loose compression policy")
 	}
+	if opts.NoLock && opts.ForceUnlock {
+		return nil, errors.New("backup: RestoreOptions.NoLock and ForceUnlock cannot both be set")
+	}
 	// Normalize the target once, before anything resolves it: with a trailing
 	// separator ("link/", "link/.") POSIX resolves a final-component symlink
 	// during lstat, so openRestoreRoot's leaf check — and verifyHeldTarget's
@@ -177,11 +185,13 @@ func Restore(ctx context.Context, r *Repo, app App, opts RestoreOptions) (res *R
 	// also keeps every downstream consumer of the path (sync ceiling, DBPath,
 	// the held-target re-verification) on one canonical spelling.
 	opts.TargetDir = filepath.Clean(opts.TargetDir)
-	lock, err := r.AcquireSharedLock("restore", opts.ForceUnlock)
-	if err != nil {
-		return nil, err
+	if !opts.NoLock {
+		lock, err := r.AcquireSharedLock("restore", opts.ForceUnlock)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = lock.Release() }()
 	}
-	defer func() { _ = lock.Release() }()
 
 	var m *Manifest
 	if opts.SnapshotID != "" {
@@ -307,6 +317,7 @@ func Restore(ctx context.Context, r *Repo, app App, opts RestoreOptions) (res *R
 		}
 	}
 	st.root = root
+	st.existed = existed
 
 	res = &RestoreResult{
 		OmittedTables: m.OmittedTables,
@@ -793,6 +804,107 @@ func removeRestoreTempFiles(root *os.Root, restored []stagedFile, names ...strin
 	return nil
 }
 
+// openExistingRestoreDir walks dirRel beneath root without creating missing
+// directories and without following symlinks. It returns (nil, false, nil)
+// when any component along dirRel does not exist yet.
+func openExistingRestoreDir(root *os.Root, dirRel string) (*os.Root, bool, error) {
+	clean := filepath.Clean(filepath.FromSlash(dirRel))
+	if clean == "." || clean == "" {
+		return root, true, nil
+	}
+	cur := root
+	closeCur := func() {
+		if cur != root {
+			_ = cur.Close()
+		}
+	}
+	for comp := range strings.SplitSeq(filepath.ToSlash(clean), "/") {
+		li, err := cur.Lstat(comp)
+		if errors.Is(err, os.ErrNotExist) {
+			closeCur()
+			return nil, false, nil
+		}
+		if err != nil {
+			closeCur()
+			return nil, false, err
+		}
+		if li.Mode()&os.ModeSymlink != 0 || !li.IsDir() {
+			closeCur()
+			return nil, false, fmt.Errorf("path component %q is not a real directory", comp)
+		}
+		sub, err := cur.OpenRoot(comp)
+		closeCur()
+		if err != nil {
+			return nil, false, err
+		}
+		held, err := sub.Stat(".")
+		if err != nil {
+			_ = sub.Close()
+			return nil, false, err
+		}
+		if !os.SameFile(li, held) {
+			_ = sub.Close()
+			return nil, false, fmt.Errorf("path component %q changed during restore", comp)
+		}
+		cur = sub
+	}
+	return cur, true, nil
+}
+
+// removeStaleContentTempFiles deletes orphaned .restore-<ulid> staging files
+// left by a previously killed restore inside the content directories receiving
+// loose writes (writeRels). Every attachment path in allRels — including paths
+// restored into packs or case-folded aliases — is protected so a snapshot-owned
+// file with a matching name is never removed. It must run serially before
+// attachment workers start so it never touches an in-flight worker's temp file.
+func (s *restoreState) removeStaleContentTempFiles(contentDir string, writeRels, allRels []string) error {
+	if !s.existed || len(writeRels) == 0 {
+		return nil
+	}
+	protected := make(map[string]struct{}, len(allRels))
+	for _, rel := range allRels {
+		full := filepath.Clean(filepath.Join(contentDir, rel))
+		protected[foldedPathKey(full)] = struct{}{}
+	}
+	dirs := make(map[string]struct{})
+	for _, rel := range writeRels {
+		full := filepath.Clean(filepath.Join(contentDir, rel))
+		dirs[filepath.Dir(full)] = struct{}{}
+	}
+	for dirRel := range dirs {
+		dir, ok, err := openExistingRestoreDir(s.root, dirRel)
+		if err != nil {
+			return fmt.Errorf("backup: opening content directory %s for temp cleanup: %w", dirRel, err)
+		}
+		if !ok {
+			continue
+		}
+		entries, readErr := fs.ReadDir(dir.FS(), ".")
+		if readErr != nil {
+			s.closeLeafDir(dir)
+			return fmt.Errorf("backup: scanning content directory %s for stale temp files: %w", dirRel, readErr)
+		}
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			id, ok := strings.CutPrefix(e.Name(), ".restore-")
+			if !ok || !pack.IsValidPackID(id) {
+				continue
+			}
+			if _, keep := protected[foldedPathKey(filepath.Join(dirRel, e.Name()))]; keep {
+				continue
+			}
+			if err := dir.Remove(e.Name()); err != nil && !errors.Is(err, os.ErrNotExist) {
+				s.closeLeafDir(dir)
+				return fmt.Errorf("backup: removing stale restore temp %s: %w", filepath.Join(dirRel, e.Name()), err)
+			}
+		}
+		s.closeLeafDir(dir)
+	}
+	return nil
+}
+
 // openRestoreRoot opens a root confined to the restore target directory and
 // proves the descriptor it holds is the real (non-symlink) directory at
 // target. os.OpenRoot follows a final-component symlink, so a link planted at
@@ -850,9 +962,10 @@ type restoreState struct {
 	// its methods refuse any path that escapes via symlink. target is the
 	// caller-supplied path root was opened at; SQLite opens must go by path,
 	// so verifyHeldTarget re-ties that path to root around each one.
-	root   *os.Root
-	target string
-	sqlite SQLiteOpener
+	root    *os.Root
+	existed bool
+	target  string
+	sqlite  SQLiteOpener
 	// syncCeiling is the deepest target ancestor that predated this restore.
 	// Packed restore uses it for the pre-authority durability barrier; the
 	// final tree sync reuses it after extras and the database are published.
@@ -1761,6 +1874,13 @@ func (s *restoreState) writeRun(f *os.File, raw []byte, id pack.BlobID, run Page
 func (s *restoreState) restoreAttachments(ctx context.Context, app App, m *Manifest, contentDir string) (int64, int64, error) {
 	inventory, err := s.loadRestoreAttachmentInventory(ctx, app, m)
 	if err != nil {
+		return 0, 0, err
+	}
+	var targetRels []string
+	for _, ref := range inventory.refs {
+		targetRels = append(targetRels, inventory.paths[ref.Hash]...)
+	}
+	if err := s.removeStaleContentTempFiles(contentDir, targetRels, targetRels); err != nil {
 		return 0, 0, err
 	}
 
