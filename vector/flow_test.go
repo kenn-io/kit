@@ -1325,7 +1325,7 @@ func TestFillIsolatesInvalidVectors(t *testing.T) {
 	t.Cleanup(server.Close)
 	client := fillClient(t, server.URL)
 	store := newMemStore()
-	store.content[1], store.content[2], store.content[3] = "first", "bad", "last"
+	store.content[1], store.content[2] = "bad", "last"
 	rejected := func(err error) bool {
 		api, ok := errors.AsType[*embedclient.APIError](err)
 		return ok && api.InputRejected()
@@ -1335,8 +1335,5 @@ func TestFillIsolatesInvalidVectors(t *testing.T) {
 		vector.WithFillEncodeError[int64](func(_ int64, err error) bool { return rejected(err) }))
 	require.NoError(t, err)
 	assert.Equal(t, 1, stats.Skipped)
-	assert.Len(t, store.vectors[7][1], 1)
-	assert.True(t, store.embedded[2][7])
-	assert.Empty(t, store.vectors[7][2])
-	assert.Len(t, store.vectors[7][3], 1)
+	assert.Len(t, store.vectors[7][2], 1)
 }

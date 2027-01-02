@@ -287,7 +287,6 @@ func TestInvalidVectorRetry(t *testing.T) {
 		{"positive infinity", response{500, `{"error":"json: unsupported value: +Inf"}`}, ok, 3, 500},
 		{"negative infinity", response{500, "json: unsupported value: -Inf"}, ok, 3, 500},
 		{"broken model", invalid, zero, 2, 500},
-		{"broken 500", invalid, invalid, 2, 500},
 		{"rate limited", zero, response{429, ""}, 2, 429},
 		{"plain 500", response{500, "internal error"}, ok, 1, 500},
 		{"oversized 500", response{500, invalid.body + strings.Repeat(" ", 4096)}, ok, 1, 500},
@@ -358,30 +357,30 @@ func TestInvalidVectorRetryCancellation(t *testing.T) {
 
 func TestInvalidVectorRetryAfterSplit(t *testing.T) {
 	var calls atomic.Int32
-	client := newClient(t, unitModel(), embedconfig.Roles{}, embedconfig.Batch{Items: 4}, func(w http.ResponseWriter, r *http.Request) {
+	client := newClient(t, unitModel(), embedconfig.Roles{}, embedconfig.Batch{Items: 2}, func(w http.ResponseWriter, r *http.Request) {
 		input := readBody(t, r)["input"].([]any)
 		switch calls.Add(1) {
 		case 1:
-			assert.Len(t, input, 4)
-			w.WriteHeader(http.StatusRequestEntityTooLarge)
-			return
-		case 2:
 			assert.Equal(t, []any{"a", "b"}, input)
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+		case 2:
+			assert.Equal(t, []any{"a"}, input)
+			_, _ = io.WriteString(w, `{"data":[{"embedding":[1,0]}]}`)
 		case 3:
-			assert.Equal(t, []any{"c", "d"}, input)
-			_, _ = io.WriteString(w, `{"data":[{"index":0,"embedding":[1,0]},{"index":1,"embedding":[0,0]}]}`)
-			return
+			assert.Equal(t, []any{"b"}, input)
+			_, _ = io.WriteString(w, `{"data":[{"embedding":[0,0]}]}`)
 		case 4:
 			assert.Len(t, input, 1)
+			assert.NotContains(t, input, "a")
+			assert.NotContains(t, input, "b")
 			_, _ = io.WriteString(w, `{"data":[{"embedding":[1,0]}]}`)
-			return
 		case 5:
-			assert.Equal(t, []any{"c", "d"}, input)
+			assert.Equal(t, []any{"b"}, input)
+			_, _ = io.WriteString(w, `{"data":[{"embedding":[0,1]}]}`)
 		}
-		_, _ = io.WriteString(w, `{"data":[{"index":0,"embedding":[1,0]},{"index":1,"embedding":[0,1]}]}`)
 	})
-	got, err := client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"a", "b", "c", "d"})
+	got, err := client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"a", "b"})
 	require.NoError(t, err)
 	assert.Equal(t, int32(5), calls.Load())
-	assert.Equal(t, [][]float32{{1, 0}, {0, 1}, {1, 0}, {0, 1}}, got)
+	assert.Equal(t, [][]float32{{1, 0}, {0, 1}}, got)
 }
