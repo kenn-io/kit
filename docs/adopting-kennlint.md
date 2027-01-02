@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting the shared Go lint policy (kennlint)"
 description: "Adopt the shared Go lint policy, workflow checks, Markdown frontmatter validation, and repeated runs of changed tests."
-generated: { by: claude-code/claude-opus-5-6, at: "2026-12-31T16:11:05Z" }
+generated: { by: claude-code/claude-opus-5-6, at: "2027-01-02T14:49:04Z" }
 ---
 
 # Adopting the shared Go lint policy (kennlint)
@@ -440,6 +440,91 @@ The canonical configuration is `lint/config/golangci.yml`. Analyzers live in
 `lint/<name>/` with `analysistest` fixtures under `testdata/`. Changes there
 land in every repository on its next kit upgrade and `kennlint config` run, so
 prefer additive changes and describe the rationale in the pull request.
+
+## Banning tool versions in scripts
+
+Add a mise task, and run it in CI with `mise run script-pins`:
+
+```toml
+[tasks.script-pins]
+description = "Report tool versions written in scripts"
+tools = { "go:go.kenn.io/kit/cmd/kennlint" = "<kit version>" }
+run = "kennlint script-pins"
+```
+
+A tool version or download checksum written in a script needs its own update
+rule, and without one it goes stale unnoticed. `kennlint script-pins [path ...]`
+fails on each one, so tools come from `mise.toml` and `mise.lock`, which
+Renovate updates. It is a separate command, so a kit upgrade does not turn it
+on.
+
+It reads the git-tracked files under each path, or the current directory:
+
+- shell scripts (`.sh`, `.bash`, `.zsh`, or a shell `#!` line in a file without
+  an extension) and PowerShell scripts (`.ps1`, `.psm1`)
+- Makefiles and `.mk` files
+- `run:` steps and `env:` values in YAML files under `.github` and in
+  `action.yml` files
+- `RUN` instructions in Dockerfiles, and `ARG` instructions that no `FROM` line
+  uses
+- `scripts` in `package.json`, and hook `entry` commands in `prek.toml` and
+  `.pre-commit-config.yaml`
+
+It reports:
+
+| Pin              | Example                                                                       |
+| ---------------- | ----------------------------------------------------------------------------- |
+| Version variable | `TOOL_VERSION=1.4.2`, `${TOOL_VERSION:-1.4.2}`, `$toolVersion = '1.4.2'`      |
+| SHA-256 checksum | `TOOL_SHA256=<64 hex digits>`, or the digits anywhere else in a command       |
+| Go command       | `go run example.com/tool@v1.4.2`, `go install ...`                            |
+| npm package      | `npx tool@1.4.2`, `bunx`, `npm exec`, `npm install`, `pnpm dlx`               |
+| Python package   | `uvx tool==1.4.2`, `uvx tool@1.4.2`, `uv run --with ...`, `pip install ...`   |
+| mise argument    | `mise exec tool@1.4.2`, `mise install ...`                                    |
+| Release download | `https://github.com/o/r/releases/download/v1.4.2/...`, or a versioned archive |
+
+A bare `version=1.4.2` counts too, except in a Makefile, where it is the version
+of the project itself.
+
+It skips `testdata`, `vendor`, and `node_modules` directories unless you name
+one, or a file in it. It also skips comments, the placeholders `0.0.0` and
+`1.2.3`, checksums that repeat a pattern, and `sha256:` image digests. It does
+not read `uses:` lines, `with:` values, or `FROM` and `ENV` instructions.
+
+To fix a finding, give the tool to a mise task, run `mise lock`, and commit
+`mise.lock`:
+
+```toml
+[tasks.lab]
+description = "Run the Kubernetes lab"
+tools = { minikube = "1.39.0", kubectl = "1.38.0" }
+run = "scripts/lab.sh"
+```
+
+`mise run lab` then puts the locked versions on PATH, and the script calls
+`minikube` by name.
+
+For an `ARG` in a Dockerfile, install mise in the image, copy `mise.toml` and
+`mise.lock` into it, run the task with `RUN mise run <task>`, and delete the
+`ARG`. For an `env:` value in a workflow, run the task in the step that reads the
+value, and delete the value.
+
+Some lines hold a version on purpose, such as an old release in a compatibility
+test. Put a comment with a reason at the end of the line, or alone on the line
+above:
+
+```sh
+# kennlint:ignore script-pins: upgrade test starts from this release
+OLD_VERSION=1.4.0
+```
+
+For a Dockerfile `ARG`, use the line above. Docker reads a comment at the end of
+the line as part of the instruction.
+
+`package.json` has no comments. Move such a command to a shell script, with the
+comment there, or to a mise task.
+
+`script-pins` exits 2 on a file that it cannot parse, and on a path that names no
+tracked file.
 
 ## Checking GitHub Actions workflows
 

@@ -195,7 +195,7 @@ func runFrontmatter(ctx context.Context, args []string, stdout, stderr io.Writer
 }
 
 func frontmatterPaths(root string, args []string) ([]string, error) {
-	var selected []string
+	selected := make([]string, 0, len(args))
 	// Git reports root with links resolved. Resolve the folder that leads to
 	// each argument too, but not the argument, which can be a link itself.
 	cwd, err := os.Getwd()
