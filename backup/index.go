@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -33,9 +34,16 @@ type IndexEntry struct {
 	Flags     pack.BlobFlags
 }
 
+// maxIndexEntries is the largest count the index header can hold. Tests lower it.
+var maxIndexEntries uint64 = math.MaxUint32
+
 // EncodeIndex serializes entries sorted ascending by blob ID with a SHA-256
-// integrity trailer.
+// integrity trailer. It refuses more entries than the format can count.
 func EncodeIndex(entries []IndexEntry) ([]byte, error) {
+	if uint64(len(entries)) > maxIndexEntries {
+		return nil, fmt.Errorf("backup: encoding index: %d entries, but the index format holds at most %d",
+			len(entries), maxIndexEntries)
+	}
 	sorted := append([]IndexEntry{}, entries...)
 	sort.Slice(sorted, func(i, j int) bool {
 		return bytes.Compare(sorted[i].Blob[:], sorted[j].Blob[:]) < 0
@@ -132,6 +140,10 @@ func (r *Repo) WriteIndex(entries []IndexEntry) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return r.writeEncodedIndex(data)
+}
+
+func (r *Repo) writeEncodedIndex(data []byte) (string, error) {
 	id := pack.NewPackID()
 	if err := writeFileAtomic(
 		r,
