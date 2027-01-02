@@ -2,203 +2,192 @@ package scriptpins
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
 // RunnerMessage renders the diagnostic for a finding of [ScanRunners].
 func (f Finding) RunnerMessage() string {
-	fix := "ad-hoc tool runner; add the tool, with an exact version, to the `tools` of a mise task that calls it by name, run `mise lock`, and use `mise run <task>`; a package.json script can call an installed package by name"
-	if withPackage.MatchString(f.Text) {
-		fix = "one-off Python package; declare it in the project or in the script's inline metadata, and use plain `uv run`"
+	if strings.HasSuffix(f.Text, " --with") || strings.HasSuffix(f.Text, " -w") {
+		return f.Text + ": one-off Python package; declare it in the project or in the script's inline metadata, and use plain `uv run`"
 	}
-	return f.Text + ": " + fix + "; to keep the call, add `# kennlint:ignore tool-runners: <reason>`"
+	return f.Text + ": ad-hoc tool runner; add the tool, with an exact version, to the `tools` of a mise task that calls it by name, run `mise lock`, and use `mise run <task>`; a package.json script can call an installed package by name"
 }
 
-const (
-	// options skips options, and the values of those that take one, between a
-	// program and its subcommand.
-	options = `(?:\s+(?:(?:-[CwFE]|--(?:cd|cwd|dir|directory|env|filter|prefix|project|workspace))\s+(?:"[^"]*"|\S+)|-\S+))*`
-	// uvOptions does the same between "uv run" and the program it runs.
-	uvOptions = `(?:\s+(?:(?:-[pif]|--(?:python|package|extra|group|only-group|no-group|env-file|index|default-index|index-url|extra-index-url|find-links|directory|project|config-file|cache-dir))\s+(?:"[^"]*"|\S+)|-\S+))*?`
-
-	// before is what can come before a program's name, and its directory.
-	before = "(?:^|[\\s;&|(\"'`=]|:-)[@+-]*"
-	dir    = `(?:[^\s"'=]*[/\\]|[A-Za-z]:\\[^"';&|]*\\)?`
-	// windows is the extension of a program on Windows.
-	windows = `(?:\.(?:cmd|exe|ps1))?`
-
-	// variable sets an environment variable for one command.
-	variable = `\w+=(?:"[^"]*"|'[^']*'|[^\s"'])*`
-)
-
 var (
-	// The first group is the runner. The second is empty when nothing follows
-	// it, so that it runs only as the value of a variable.
-	runnerForms = []*regexp.Regexp{
-		regexp.MustCompile(before + `(` + dir + `(?:(?:npx|pnpx|bunx|uvx)` + windows +
-			`|mise` + windows + options + `\s+(?:exec|x)` +
-			`|npm` + windows + options + `\s+(?:exec|x)` +
-			`|(?:pnpm|yarn)` + windows + options + `\s+dlx` +
-			`|bun` + windows + options + `\s+x` +
-			`|uv` + windows + options + `\s+tool\s+run` +
-			`|pipx` + windows + options + `\s+run))` +
-			`(?:["']?,?\s+([^\s;&|)<>#])|["'};]|\s*$)`),
-		regexp.MustCompile(before + `(` + dir + `uv` + windows + options + `\s+run` + uvOptions + `\s+(?:--with|-w))[\s=]+(\S)`),
+	// runnerCommands are the subcommands that make a program a runner.
+	runnerCommands = map[string][]string{
+		"npx": nil, "pnpx": nil, "bunx": nil, "uvx": nil,
+		"mise": {"exec", "x"},
+		"npm":  {"exec", "x"},
+		"pnpm": {"dlx"},
+		"yarn": {"dlx"},
+		"bun":  {"x"},
+		"pipx": {"run"},
 	}
-	withPackage = regexp.MustCompile(`\s(?:--with|-w)$`)
+	// These options take the next word as their value.
+	runnerOptions = regexp.MustCompile(`^(?:-[CwFE]|--(?:cd|cwd|dir|directory|env|filter|prefix|project|workspace))$`)
+	uvOptions     = regexp.MustCompile(`^(?:-[pif]|--(?:python|package|extra|group|only-group|no-group|env-file|index|default-index|index-url|extra-index-url|find-links|directory|project|config-file|cache-dir))$`)
+	prefixOptions = regexp.MustCompile(`^-[ugC]$`)
 
-	// lead is what can come before a command's first word: a RUN instruction, a
-	// recipe prefix, shell keywords, variables, and wrappers with their options.
-	lead = regexp.MustCompile(`^\s*(?:(?i:(?:ONBUILD\s+)?RUN)\s+(?:--\S+\s+)*)?[@+-]*(?:(?:[!{]|if|then|elif|else|while|until|do|(?:time|exec|sudo|env)(?:\s+(?:-[ugC]\s+\S+|-\S+))*|` + variable + `)\s+)*`)
-	// mention starts a command that names programs without running them.
-	mention = regexp.MustCompile(`^(?:echo|printf|say|command\s+-[vV]|which|type|hash|where(?:\.exe)?|(?:[ef]?grep|rg|sed|awk|for|case|test|cp|ln|mv|rm|chmod|install)|\[\[?|(?i:get-command|write-\w+|throw))\s`)
-	// assigned ends where a value starts, such as NAME := or $name = .
-	assigned = regexp.MustCompile(`^\s*(?:(?:export|readonly|local|ARG)\s+)?\$?[\w.-]+(?:\s*[:?+]{0,3}=\s+|\s+[:?+]{0,3}=\s*|[:?+]{0,3}=$)`)
-	// defaulted starts the default value of a variable.
-	defaulted = regexp.MustCompile(`\$\{\w+:[-=]$`)
-	// makeMessage prints its text, like echo.
-	makeMessage = regexp.MustCompile(`^\$\((?:info|warning|error)\s`)
-	// wrappers is all that can come before a runner in a value. Other words
-	// make the value a sentence.
-	wrappers = regexp.MustCompile(`^\s*(?:(?:` + variable + `|\S*retry\S*|env|sudo|exec|time|command|-\S+|[\d.]+\w?|\$[({]\S*[)}])\s+)*[@+-]*$`)
+	// prefixes run the command that follows them. Make's shell function does
+	// too.
+	prefixes = []string{"sudo", "env", "exec", "time", "command", "nohup"}
+	// mentioning programs take the names of other programs without running
+	// them.
+	mentioning = regexp.MustCompile(`^(?:echo|printf|say|which|type|hash|where|[ef]?grep|rg|sed|awk|test|\[|cp|ln|mv|rm|chmod|install|get-command|write-\w+|throw)$`)
+	// wrapper words can come before a runner in a value. Other words make the
+	// value a message.
+	wrapper = regexp.MustCompile(`^(?:\S*retry\S*|-\S*|[\d.]+\w?|` + hole + `+)$`)
+	setting = regexp.MustCompile(`^[\w.-]+\+?=`)
 
-	// A quoted string holds a command after one of these.
-	commandString = regexp.MustCompile(`(?:^|\s)(?:-\w*c|eval)\s+$`)
-	valueString   = regexp.MustCompile(`(?:^|[=:\[,])\s*$`)
+	shells     = []string{"sh", "bash", "dash", "ash", "ksh", "zsh", "pwsh", "powershell", "cmd", "su", "script", "flock"}
+	scriptFlag = regexp.MustCompile(`^(?:-\w*c|/[cC]|-[cC]ommand)$`)
 )
 
 // ScanRunners returns the calls in src that run a tool through an ad-hoc
 // runner, such as npx, uvx, or mise exec, in source order. It reads the files
-// that Scan reads, and the tasks of mise.toml. The ignore comment is
+// that Scan reads, and the commands of mise.toml. The ignore comment is
 //
 //	# kennlint:ignore tool-runners: <reason>
 func ScanRunners(name string, src []byte) ([]Finding, error) {
 	return scan(name, src, check{runners, ignoreComment("tool-runners")})
 }
 
-// mentions reports a command that names programs without running them.
-func mentions(command string) bool {
-	return mention.MatchString(command[len(lead.FindString(command)):])
-}
-
-// runners maps the offset of each ad-hoc runner in command to its text.
-func runners(command string, file kind) map[int]string {
-	found := map[int]string{}
-	for _, form := range runnerForms {
-		// Continue right after each runner, because what follows it can also
-		// separate it from the next one.
-		for next := 0; ; {
-			m := form.FindStringSubmatchIndex(command[next:])
-			if m == nil {
-				break
-			}
-			start, end := next+m[2], next+m[3]
-			next = end
-			if runs(position(command[:start], file), m[4] >= 0) {
-				found[start] = strings.Join(strings.Fields(command[start:end]), " ")
+// runners returns the ad-hoc runners that the commands in source call.
+func runners(source text, file kind) []match {
+	var found []match
+	visitCommands(source, file, func(source text, words []argument, value bool) {
+		program := len(words) - len(skipPrefixes(words))
+		i := program
+		if value {
+			for i < len(words) && wrapper.MatchString(words[i].value) {
+				i++
 			}
 		}
-	}
+		for first := true; i < len(words); first = false {
+			length, end := runner(words[i:], i == program)
+			// Without arguments, a runner is called later, by a command that
+			// uses the value.
+			if length == 0 || length == len(words)-i && !value {
+				if value && first {
+					return
+				}
+				i++
+				continue
+			}
+			name := strings.NewReplacer("\\\n", " ", "`\n", " ").Replace(source.value[words[i].start:end])
+			found = append(found, match{source.at[words[i].start], strings.Join(strings.Fields(name), " ")})
+			i += length
+		}
+	})
 	return found
 }
 
-// runs reports whether a runner at this place is called, or is a value that a
-// command can call later. Without arguments, only a value counts.
-func runs(at place, arguments bool) bool {
-	if at.literal {
-		return false
+// runner returns the number of words at the start of words that name an ad-hoc
+// runner, and where they end.
+func runner(words []argument, program bool) (length, end int) {
+	// A later word with a space is text, such as "see docs/npx".
+	if !program && strings.ContainsAny(words[0].value, " \t\n") {
+		return 0, 0
 	}
-	text := at.text
-	if m := defaulted.FindStringIndex(text); m != nil {
-		at.value, text = true, text[:m[0]]
+	name := programName(words[0])
+	if name == "uv" {
+		return uvRunner(words)
 	}
-	if value := assigned.FindString(text); value != "" {
-		at.value, text = true, text[len(value):]
+	subcommands, ok := runnerCommands[name]
+	if !ok {
+		return 0, 0
 	}
-	if at.value {
-		return wrappers.MatchString(text)
+	if subcommands == nil {
+		return 1, words[0].end
 	}
-	return arguments && !mentions(text)
+	if i := skipOptions(words, 1, runnerOptions); i < len(words) && slices.Contains(subcommands, words[i].value) {
+		return i + 1, words[i].end
+	}
+	return 0, 0
 }
 
-// place describes one position in a command.
-type place struct {
-	// text is the simple command up to the position.
-	text string
-	// literal reports a quoted string or a comment, which runs nothing.
-	literal bool
-	// value reports a quoted string that sets a variable.
-	value bool
-}
-
-// position describes the end of prefix, following quotes and command
-// substitutions.
-func position(prefix string, file kind) place {
-	type frame struct {
-		place
-		start int
-		end   byte
-		// command reports a quoted string that a shell runs.
-		command bool
+// uvRunner matches uv tool run, and uv run with an extra package.
+func uvRunner(words []argument) (length, end int) {
+	i := skipOptions(words, 1, uvOptions)
+	if i == len(words) {
+		return 0, 0
 	}
-	stack := []frame{{}}
-	push := func(f frame) { stack = append(stack, f) }
-	for i := 0; i < len(prefix); i++ {
-		top, c := &stack[len(stack)-1], prefix[i]
-		substitution := strings.HasPrefix(prefix[i:], "$(")
-		// Make expands $(...) in single quotes too, and leaves $$(...) to the
-		// shell.
-		expands := file == makefile && substitution && !strings.HasSuffix(prefix[:i], "$")
-		single := top.end == '\'' && !top.command && !expands
-		switch {
-		case c == '\\' && file != powershell && top.end != '\'', c == '`' && file == powershell:
-			i++
-		case c == top.end && len(stack) > 1:
-			stack = stack[:len(stack)-1]
-		case single && (top.literal || substitution || c == '`'):
-			// Single quotes keep a substitution as text.
-			if substitution {
-				i++
-			}
-		case substitution:
-			next := frame{end: ')', literal: expands && makeMessage.MatchString(prefix[i:])}
-			if expands && strings.HasPrefix(prefix[i:], "$(shell ") {
-				i += len("shell")
-			}
-			i++
-			next.start = i + 1
-			push(next)
-		case c == '`':
-			push(frame{start: i + 1, end: '`'})
-		case top.literal:
-		case c == '"', c == '\'':
-			text := prefix[top.start:i]
-			next := frame{start: i + 1, end: c}
-			switch {
-			case mentions(text):
-				next.literal = true
-			case commandString.MatchString(text):
-				next.command = true
-			default:
-				next.literal = !valueString.MatchString(text)
-				next.value = true
-			}
-			push(next)
-		case c == '(':
-			push(frame{start: i + 1, end: ')'})
-		case strings.IndexByte(";&|)", c) >= 0:
-			top.start = i + 1
-			top.value = false
-		case c == '#' && (i == top.start || strings.IndexByte(" \t", prefix[i-1]) >= 0):
-			switch {
-			case top.command:
-				top.literal = true
-			case top.end == 0, top.end == ')':
-				return place{literal: true}
-			}
+	if words[i].value == "tool" {
+		if i = skipOptions(words, i+1, uvOptions); i < len(words) && words[i].value == "run" {
+			return i + 1, words[i].end
+		}
+		return 0, 0
+	}
+	if words[i].value != "run" {
+		return 0, 0
+	}
+	stop := skipOptions(words, i+1, uvOptions)
+	for i++; i < stop; i++ {
+		switch option, _, _ := strings.Cut(words[i].value, "="); option {
+		case "--with", "-w":
+			return i + 1, words[i].start + len(option)
 		}
 	}
-	last := stack[len(stack)-1]
-	last.text = prefix[last.start:]
-	return last.place
+	return 0, 0
+}
+
+// skipOptions returns the index of the first word from i that is not an option
+// or its value.
+func skipOptions(words []argument, i int, withValue *regexp.Regexp) int {
+	for i < len(words) && strings.HasPrefix(words[i].value, "-") {
+		if withValue.MatchString(words[i].value) {
+			i++
+		}
+		i++
+	}
+	return min(i, len(words))
+}
+
+// programName returns the name of a program without its directory and its
+// extension on Windows.
+func programName(w argument) string {
+	name := strings.ToLower(w.value[strings.LastIndexAny(w.value, `/\`)+1:])
+	for _, extension := range []string{".exe", ".cmd", ".ps1"} {
+		name = strings.TrimSuffix(name, extension)
+	}
+	return name
+}
+
+// skipPrefixes returns the command that prefixes such as sudo and NAME=value
+// run.
+func skipPrefixes(words []argument) []argument {
+	for len(words) > 0 {
+		switch name := programName(words[0]); {
+		case name == "command" && len(words) > 1 && strings.EqualFold(words[1].value, "-v"):
+			return words
+		case slices.Contains(prefixes, name):
+			words = words[skipOptions(words, 1, prefixOptions):]
+		case setting.MatchString(words[0].value):
+			words = words[1:]
+		default:
+			return words
+		}
+	}
+	return nil
+}
+
+// mentions reports a command that names programs without running them.
+func mentions(program []argument) bool {
+	name := programName(program[0])
+	return name == "command" || mentioning.MatchString(name)
+}
+
+func hasShell(words []argument) bool {
+	return slices.ContainsFunc(words, func(w argument) bool { return slices.Contains(shells, programName(w)) })
+}
+
+// runsScript reports whether the word after these is a script, as in
+// bash -c "..." and eval "...".
+func runsScript(before []argument) bool {
+	if len(before) == 0 {
+		return false
+	}
+	return before[0].value == "eval" || scriptFlag.MatchString(before[len(before)-1].value) && hasShell(before)
 }

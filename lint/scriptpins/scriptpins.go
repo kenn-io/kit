@@ -4,13 +4,15 @@
 // Such a pin needs its own update rule, and without one it goes stale
 // unnoticed. mise.toml and mise.lock hold both instead.
 //
-// The scan matches text, because one rule set covers all of these languages. A
-// line with a verified exception takes a comment with a reason, on the same
-// line or alone on the line above:
+// Parsers for YAML, JSON, and TOML take the commands out of those files. The
+// scan for pins then matches text, because one rule set covers all of these
+// languages. A line with a verified exception takes a comment with a reason, on
+// the same line or alone on the line above:
 //
 //	# kennlint:ignore script-pins: <reason>
 //
-// ScanRunners reports ad-hoc tool runners, such as npx, in the same files.
+// ScanRunners reports ad-hoc tool runners, such as npx, in the same files. It
+// parses the commands with a shell parser.
 package scriptpins
 
 import (
@@ -37,7 +39,7 @@ type Finding struct {
 
 // Message renders the diagnostic for a finding.
 func (f Finding) Message() string {
-	return f.Text + `: tool version or checksum written in a script; add the tool to mise.toml with an exact version, run ` + "`mise lock`, and use `mise run`; to keep it, add `# kennlint:ignore script-pins: <reason>`"
+	return f.Text + `: tool version or checksum written in a script; add the tool to mise.toml with an exact version, run ` + "`mise lock`, and use `mise run`"
 }
 
 var (
@@ -58,23 +60,23 @@ var (
 	commands = []struct{ name, pin *regexp.Regexp }{
 		{
 			regexp.MustCompile(`\bgo\s+(?:run|install)\s`),
-			argument(`[\w.~/-]+@v\d[\w.+-]*`),
+			pinArgument(`[\w.~/-]+@v\d[\w.+-]*`),
 		},
 		{
 			regexp.MustCompile(`\b(?:npx|bunx|bun\s+x|npm\s+(?:exec|x)|(?:pnpm|yarn)\s+dlx|(?:npm|pnpm|bun)\s+(?:install|i|add))\s`),
-			argument(`(?:@[\w.-]+/)?[\w.-]+@v?\d[\w.+-]*`),
+			pinArgument(`(?:@[\w.-]+/)?[\w.-]+@v?\d[\w.+-]*`),
 		},
 		{
 			regexp.MustCompile(`\b(?:uvx?|pipx?|pip3)\s`),
-			argument(`[A-Za-z0-9][\w.-]*(?:\[[\w,.-]+\])?==v?\d[\w.+-]*`),
+			pinArgument(`[A-Za-z0-9][\w.-]*(?:\[[\w,.-]+\])?==v?\d[\w.+-]*`),
 		},
 		{
 			regexp.MustCompile(`\b(?:uvx|uv\s+tool\s+(?:run|install))\s`),
-			argument(`[A-Za-z0-9][\w.-]*@v?\d[\w.+-]*`),
+			pinArgument(`[A-Za-z0-9][\w.-]*@v?\d[\w.+-]*`),
 		},
 		{
 			regexp.MustCompile(`\bmise\s+(?:install|i|exec|x|use)\s`),
-			argument(`(?:\w+:)?[@\w./-]+@v?\d[\w.+-]*`),
+			pinArgument(`(?:\w+:)?[@\w./-]+@v?\d[\w.+-]*`),
 		},
 	}
 	word         = regexp.MustCompile(`[^\s;&|]+`)
@@ -89,19 +91,19 @@ var (
 
 	comment     = regexp.MustCompile(`^\s*#`)
 	instruction = regexp.MustCompile(`(?i)^\s*(?:ONBUILD\s+)?(RUN|ARG|FROM)\s`)
-	execForm    = regexp.MustCompile(`(?i)^\s*(?:ONBUILD\s+)?RUN\s+(?:--\S+\s+)*`)
+	runFlags    = regexp.MustCompile(`^\s*(?:--\S+\s+)*`)
 	execToken   = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|[\[\],]`)
-	plainWord   = regexp.MustCompile(`^"[\w./@:=+-]+"$`)
+	execEscape  = regexp.MustCompile(`\\.`)
 	heredoc     = regexp.MustCompile(`<<-?\s*["']?(\w+)`)
-	argName     = regexp.MustCompile(`\s(\w+)=`)
+	argName     = regexp.MustCompile(`(?:^|\s)(\w+)=`)
 	reference   = regexp.MustCompile(`\$\{?(\w+)`)
 	miseConfig  = regexp.MustCompile(`(?:^|/)(?:\.?mise(?:\.[\w-]+)*\.toml|\.?mise/config(?:\.[\w-]+)*\.toml)$`)
 	shebang     = regexp.MustCompile(`^#!.*\b(?:ba|da|k|z)?sh\b`)
 )
 
-// argument matches a whole command argument, as a flag value or on its own.
+// pinArgument matches a whole command argument, as a flag value or on its own.
 // The group is the pin.
-func argument(pin string) *regexp.Regexp {
+func pinArgument(pin string) *regexp.Regexp {
 	return regexp.MustCompile(`^\\?["']?(?:-[\w-]+=)?\\?["']?(` + pin + `)`)
 }
 
@@ -158,14 +160,19 @@ func Scan(name string, src []byte) ([]Finding, error) {
 		_, err := tomlTexts(string(src), miseCommand)
 		return nil, err
 	}
-	return scan(name, src, check{pins, ignoreComment("script-pins")})
+	return scan(name, src, check{pinned, ignoreComment("script-pins")})
 }
 
 // check is one set of rules.
 type check struct {
-	// find maps the offset of each finding in a command to its text.
-	find   func(command string, file kind) map[int]string
+	find   func(source text, file kind) []match
 	ignore *regexp.Regexp
+}
+
+// match is a finding at an offset in the file.
+type match struct {
+	at   int
+	text string
 }
 
 func ignoreComment(name string) *regexp.Regexp {
@@ -181,7 +188,7 @@ func scan(name string, src []byte, c check) ([]Finding, error) {
 	case script, makefile, powershell:
 		texts = []text{whole(source)}
 	case dockerfile:
-		texts = []text{whole(instructions(source))}
+		texts = dockerTexts(source)
 	case workflow:
 		texts, err = yamlTexts(source, "run")
 	case hookYAML:
@@ -200,9 +207,32 @@ func scan(name string, src []byte, c check) ([]Finding, error) {
 	}
 	lines := strings.Split(source, "\n")
 	starts := lineStarts(source)
+	// continues reports whether the command on line n goes on after it. A
+	// Dockerfile drops comments between continuation lines.
+	continues := func(n int) bool {
+		for n > 0 && comment.MatchString(lines[n]) {
+			n--
+		}
+		return strings.HasSuffix(strings.TrimRight(lines[n], " \t"), continuation(file))
+	}
 	var findings []Finding
 	for _, t := range texts {
-		findings = append(findings, scanText(t, lines, starts, file, c)...)
+		for _, m := range c.find(t, file) {
+			line, found := slices.BinarySearch(starts, m.at)
+			if !found {
+				line--
+			}
+			start, end := line, line
+			for start > 0 && continues(start-1) {
+				start--
+			}
+			for end+1 < len(lines) && continues(end) {
+				end++
+			}
+			if !ignored(c.ignore, lines, start, line, end) {
+				findings = append(findings, Finding{Line: line + 1, Column: m.at - starts[line] + 1, Text: m.text})
+			}
+		}
 	}
 	slices.SortFunc(findings, func(a, b Finding) int {
 		return cmp.Or(cmp.Compare(a.Line, b.Line), cmp.Compare(a.Column, b.Column))
@@ -216,6 +246,12 @@ func scan(name string, src []byte, c check) ([]Finding, error) {
 type text struct {
 	value string
 	at    []int
+	// name is the length of the NAME= before the value of a variable.
+	name int
+}
+
+func (t text) slice(from, to int) text {
+	return text{value: t.value[from:to], at: t.at[from : to+1]}
 }
 
 func whole(source string) text {
@@ -223,7 +259,7 @@ func whole(source string) text {
 	for i := range at {
 		at[i] = i
 	}
-	return text{source, at}
+	return text{value: source, at: at}
 }
 
 // decoded locates the characters of value, which a parser read from the source
@@ -256,7 +292,7 @@ func decoded(source string, pos int, value string, escapes bool) text {
 		pos = min(pos+size, len(source))
 	}
 	at[len(value)] = pos
-	return text{value, at}
+	return text{value: value, at: at}
 }
 
 // lineStarts returns the offset of each line.
@@ -309,7 +345,11 @@ func yamlTexts(source, command string) ([]text, error) {
 					}
 					name, t := scalar(entry[0]), scalar(entry[1])
 					end := name.at[len(name.value)]
-					texts = append(texts, text{name.value + "= " + t.value, slices.Concat(name.at, []int{end}, t.at)})
+					texts = append(texts, text{
+						value: name.value + "= " + t.value,
+						at:    slices.Concat(name.at, []int{end}, t.at),
+						name:  len(name.value) + 2,
+					})
 				}
 			}
 		}
@@ -318,76 +358,75 @@ func yamlTexts(source, command string) ([]text, error) {
 	return texts, nil
 }
 
-// instructions blanks everything but RUN instructions, with their continuations
-// and here-documents, and ARG instructions that no FROM uses. Renovate reads
+// dockerTexts returns the RUN instructions of a Dockerfile, with their
+// here-documents, and the ARG instructions that no FROM uses. Renovate reads
 // the others itself.
-func instructions(source string) string {
+func dockerTexts(source string) []text {
 	lines := strings.Split(source, "\n")
-	keep := make([]bool, len(lines))
+	starts := lineStarts(source)
+	file := whole(source)
 	images := map[string]bool{}
-	type span struct{ start, end int }
-	var args []span
+	var args, runs []text
 	for i := 0; i < len(lines); i++ {
-		m := instruction.FindStringSubmatch(lines[i])
+		m := instruction.FindStringSubmatchIndex(lines[i])
 		if m == nil {
 			continue
 		}
+		name := strings.ToUpper(lines[i][m[2]:m[3]])
 		start := i
 		for i+1 < len(lines) && (strings.HasSuffix(strings.TrimSpace(lines[i]), `\`) || i > start && comment.MatchString(lines[i])) {
 			i++
+			if comment.MatchString(lines[i]) {
+				// Docker drops the comment and continues the command.
+				lines[i] = strings.Repeat(" ", len(lines[i])-1) + `\`
+			}
 		}
-		text := strings.Join(lines[start:i+1], "\n")
-		switch strings.ToUpper(m[1]) {
+		if end := heredoc.FindStringSubmatch(strings.Join(lines[start:i+1], "\n")); name == "RUN" && end != nil {
+			for i+1 < len(lines) && strings.TrimSpace(lines[i]) != end[1] {
+				i++
+			}
+		}
+		t := file.slice(starts[start], starts[i]+len(lines[i]))
+		t.value = strings.Join(lines[start:i+1], "\n")
+		t = t.slice(m[1], len(t.value))
+		switch name {
 		case "FROM":
-			for _, name := range reference.FindAllStringSubmatch(text, -1) {
+			for _, name := range reference.FindAllStringSubmatch(t.value, -1) {
 				images[name[1]] = true
 			}
 		case "ARG":
-			args = append(args, span{start, i + 1})
+			args = append(args, t)
 		case "RUN":
-			if end := heredoc.FindStringSubmatch(text); end != nil {
-				for i+1 < len(lines) && strings.TrimSpace(lines[i]) != end[1] {
-					i++
-				}
-			}
-			copy(lines[start:], strings.Split(unquoteExec(text), "\n"))
-			for n := start; n <= i; n++ {
-				keep[n] = true
-			}
+			t = t.slice(len(runFlags.FindString(t.value)), len(t.value))
+			t.value = shellForm(t.value)
+			runs = append(runs, t)
 		}
 	}
-	for _, arg := range args {
-		names := argName.FindAllStringSubmatch(strings.Join(lines[arg.start:arg.end], "\n"), -1)
-		if slices.ContainsFunc(names, func(name []string) bool { return images[name[1]] }) {
-			continue
-		}
-		for n := arg.start; n < arg.end; n++ {
-			keep[n] = true
-		}
-	}
-	for i, line := range lines {
-		if !keep[i] && !comment.MatchString(line) {
-			lines[i] = strings.Repeat(" ", len(line))
-		}
-	}
-	return strings.Join(lines, "\n")
+	args = slices.DeleteFunc(args, func(arg text) bool {
+		return slices.ContainsFunc(argName.FindAllStringSubmatch(arg.value, -1), func(name []string) bool { return images[name[1]] })
+	})
+	return append(args, runs...)
 }
 
-// unquoteExec turns RUN ["tool", "a b"] into RUN tool "a b", with spaces that
-// keep every character in place. A RUN without a JSON array is a shell command.
-func unquoteExec(run string) string {
-	start := len(execForm.FindString(run))
-	if start == 0 || json.Unmarshal([]byte(strings.ReplaceAll(run[start:], "\\\n", "\n")), new([]string)) != nil {
+// shellForm turns the JSON array of a RUN instruction into a shell command of
+// the same length: "tool" "a b". Other commands are already in that form.
+func shellForm(run string) string {
+	if json.Unmarshal([]byte(strings.ReplaceAll(run, "\\\n", "")), new([]string)) != nil {
 		return run
 	}
-	return run[:start] + execToken.ReplaceAllStringFunc(run[start:], func(token string) string {
-		switch {
-		case len(token) == 1:
+	return execToken.ReplaceAllStringFunc(run, func(token string) string {
+		if len(token) == 1 {
 			return " "
-		case plainWord.MatchString(token):
-			return " " + token[1:len(token)-1] + " "
 		}
-		return token
+		return execEscape.ReplaceAllStringFunc(token, func(escape string) string {
+			switch escape {
+			case `\n`, `\r`:
+				return " \n"
+			case `\t`:
+				return "  "
+			}
+			return escape
+		})
 	})
 }
 
@@ -512,59 +551,49 @@ func tomlTexts(source string, command func(key []string) bool) ([]text, error) {
 	return texts, err
 }
 
+func continuation(file kind) string {
+	if file == powershell {
+		return "`"
+	}
+	return `\`
+}
+
 // segment is where a line of a text starts in a joined command.
 type segment struct{ offset, start int }
 
-// scanText applies the rules to each command, with its continuation lines
-// joined. lines and starts describe the file.
-func scanText(t text, lines []string, starts []int, file kind, c check) []Finding {
-	continuation := `\`
-	if file == powershell {
-		continuation = "`"
-	}
-	// position returns the 0-based line and column of an offset in the text.
-	position := func(offset int) (int, int) {
-		line, found := slices.BinarySearch(starts, t.at[offset])
-		if !found {
-			line--
-		}
-		return line, t.at[offset] - starts[line]
-	}
-	var findings []Finding
-	commands := strings.Split(t.value, "\n")
-	textStarts := lineStarts(t.value)
-	for start := 0; start < len(commands); {
+// pinned returns the pins in each command of source, with its continuation
+// lines joined.
+func pinned(source text, file kind) []match {
+	var found []match
+	lines := strings.Split(source.value, "\n")
+	starts := lineStarts(source.value)
+	for next := 0; next < len(lines); {
 		var command strings.Builder
 		var segments []segment
-		end := start
-		for more := true; more && end < len(commands); end++ {
-			if comment.MatchString(commands[end]) {
-				// A Dockerfile drops comments between continuation lines.
-				more = end > start
-				continue
+		for more := true; more && next < len(lines); next++ {
+			if comment.MatchString(lines[next]) {
+				break
 			}
-			segments = append(segments, segment{command.Len(), textStarts[end]})
+			segments = append(segments, segment{command.Len(), starts[next]})
 			var joined string
-			joined, more = strings.CutSuffix(strings.TrimRight(commands[end], " \t"), continuation)
+			joined, more = strings.CutSuffix(strings.TrimRight(lines[next], " \t"), continuation(file))
 			command.WriteString(joined + " ")
 		}
-		first, _ := position(textStarts[start])
-		last, _ := position(textStarts[end-1] + len(commands[end-1]))
-		for offset, found := range c.find(command.String(), file) {
-			var at segment
+		if len(segments) == 0 {
+			next++
+			continue
+		}
+		for offset, pin := range pins(command.String(), file) {
+			at := segments[0]
 			for _, s := range segments {
 				if s.offset <= offset {
 					at = s
 				}
 			}
-			line, column := position(at.start + offset - at.offset)
-			if !ignored(c.ignore, lines, first, line, last) {
-				findings = append(findings, Finding{Line: line + 1, Column: column + 1, Text: found})
-			}
+			found = append(found, match{source.at[at.start+offset-at.offset], pin})
 		}
-		start = end
 	}
-	return findings
+	return found
 }
 
 // pins maps the offset of each pin in command to its text.

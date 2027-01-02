@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
-	"os/exec"
 	pathpkg "path"
 	"path/filepath"
 	"slices"
@@ -19,35 +19,60 @@ import (
 // scriptPinSkipDirs hold fixtures and other projects' files.
 var scriptPinSkipDirs = []string{"testdata", "vendor", "node_modules"}
 
-// skipScript reports whether file is in a skipped directory. Naming that
-// directory, or something in it, scans it.
-func skipScript(file string, paths []string) bool {
-	skipped := func(file string) bool {
-		return slices.ContainsFunc(strings.Split(file, "/"), func(dir string) bool { return slices.Contains(scriptPinSkipDirs, dir) })
+// scriptFiles lists the git-tracked files that each path names, or those in the
+// current directory. It leaves out skipped directories below a path. A path
+// without tracked files is an error, so that a misspelled one does not pass.
+func scriptFiles(ctx context.Context, paths []string) ([]string, error) {
+	named := len(paths) > 0
+	if !named {
+		paths = []string{"."}
 	}
-	return skipped(file) && !slices.ContainsFunc(paths, func(path string) bool {
-		below, ok := strings.CutPrefix(file, pathpkg.Clean(filepath.ToSlash(path)))
-		return ok && (below == "" || below[0] == '/') && !skipped(below)
-	})
-}
-
-// runScriptCheck scans git-tracked files under each path (or the current
-// directory) and prints one line per finding. It returns the number of
-// findings. A path without tracked files is an error, so that a misspelled one
-// does not pass.
-func runScriptCheck(ctx context.Context, paths []string, stdout io.Writer, scan func(string, []byte) ([]scriptpins.Finding, error), message func(scriptpins.Finding) string) (int, error) {
-	args := []string{"ls-files", "-z", "--cached", "--deduplicate"}
-	if len(paths) > 0 {
-		args = append(args, "--error-unmatch")
-	}
-	out, err := frontmatterGit(ctx, ".", append(append(args, "--"), paths...)...)
-	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 {
-		for _, path := range paths {
-			if files, err := frontmatterGit(ctx, ".", "ls-files", "--", path); err == nil && len(files) == 0 {
-				return 0, fmt.Errorf("no tracked file matches %q; check the spelling, or `git add` it", path)
+	files := map[string]bool{}
+	for _, path := range paths {
+		out, err := frontmatterGit(ctx, ".", "ls-files", "-z", "--cached", "--deduplicate", "--", path)
+		if err != nil {
+			return nil, err
+		}
+		if named && len(out) == 0 {
+			return nil, fmt.Errorf("no tracked file matches %q; check the spelling, or `git add` it", path)
+		}
+		root, err := relativePath(path)
+		if err != nil {
+			return nil, err
+		}
+		for file := range strings.SplitSeq(strings.TrimSuffix(string(out), "\x00"), "\x00") {
+			below := strings.Split(strings.TrimPrefix(file, root), "/")
+			if file != "" && !slices.ContainsFunc(below, func(dir string) bool { return slices.Contains(scriptPinSkipDirs, dir) }) {
+				files[file] = true
 			}
 		}
 	}
+	return slices.Sorted(maps.Keys(files)), nil
+}
+
+// relativePath spells path as git ls-files does.
+func relativePath(path string) (string, error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(dir, path)
+	} else if target, err := filepath.EvalSymlinks(path); err == nil {
+		// An absolute path can name the current directory through a symlink.
+		path = target
+		if dir, err = filepath.EvalSymlinks(dir); err != nil {
+			return "", err
+		}
+	}
+	path, err = filepath.Rel(dir, path)
+	return filepath.ToSlash(path), err
+}
+
+// runScriptCheck scans the files that scriptFiles lists and prints one line per
+// finding of the named check. It returns the number of findings.
+func runScriptCheck(ctx context.Context, name string, paths []string, stdout io.Writer, scan func(string, []byte) ([]scriptpins.Finding, error), message func(scriptpins.Finding) string) (int, error) {
+	files, err := scriptFiles(ctx, paths)
 	if err != nil {
 		return 0, err
 	}
@@ -59,12 +84,9 @@ func runScriptCheck(ctx context.Context, paths []string, stdout io.Writer, scan 
 	}
 	dir := strings.TrimSuffix(string(prefix), "\n")
 	total := 0
-	for path := range strings.SplitSeq(strings.TrimSuffix(string(out), "\x00"), "\x00") {
+	for _, path := range files {
 		if err := ctx.Err(); err != nil {
 			return total, err
-		}
-		if path == "" || skipScript(path, paths) {
-			continue
 		}
 		info, err := os.Lstat(path)
 		if errors.Is(err, fs.ErrNotExist) {
@@ -84,8 +106,12 @@ func runScriptCheck(ctx context.Context, paths []string, stdout io.Writer, scan 
 		if err != nil {
 			return total, fmt.Errorf("%s: %w", path, err)
 		}
+		keep := "add `# kennlint:ignore " + name + ": <reason>`"
+		if strings.EqualFold(pathpkg.Base(path), "package.json") {
+			keep = "move the command to a script or a mise task, because package.json has no comments"
+		}
 		for _, f := range findings {
-			fmt.Fprintf(stdout, "%s:%d:%d: %s\n", path, f.Line, f.Column, message(f))
+			fmt.Fprintf(stdout, "%s:%d:%d: %s; to keep it, %s\n", path, f.Line, f.Column, message(f), keep)
 		}
 		total += len(findings)
 	}

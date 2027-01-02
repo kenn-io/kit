@@ -129,7 +129,7 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 			scan, message = scriptpins.ScanRunners, scriptpins.Finding.RunnerMessage
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-		n, err := runScriptCheck(ctx, args[1:], stdout, scan, message)
+		n, err := runScriptCheck(ctx, args[0], args[1:], stdout, scan, message)
 		stop()
 		if err != nil {
 			fmt.Fprintf(stderr, "kennlint %s: %v\n", args[0], err)

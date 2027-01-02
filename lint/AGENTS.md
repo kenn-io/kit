@@ -36,6 +36,11 @@ See `docs/adopting-kennlint.md` for the consumer workflow.
 
 ## Invariants
 
+- `scriptpins.ScanRunners` decides what runs from commands that
+  `mvdan.cc/sh/v3/syntax` parsed. Put a new rule on the arguments of a command
+  (`runners.go`), and a new place that holds commands in `shell.go`. Do not
+  match quotes, comments, or separators in text. Only PowerShell, which kit has no
+  parser for, and text that the shell parser rejects go through `tokenCommands`.
 - Every analyzer is type-aware through `go/analysis` and proves its behavior
   with `analysistest` fixtures under `testdata/`, including negative cases.
   Do not replace an analyzer with text matching.

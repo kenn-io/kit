@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting the shared Go lint policy (kennlint)"
 description: "Adopt the shared Go lint policy, workflow checks, Markdown frontmatter validation, and repeated runs of changed tests."
-generated: { by: claude-code/claude-opus-5-6, at: "2027-01-01T20:24:25Z" }
+generated: { by: claude-code/claude-opus-5-6, at: "2027-01-02T12:12:02Z" }
 ---
 
 # Adopting the shared Go lint policy (kennlint)
@@ -552,8 +552,9 @@ skips comments, quoted messages, and commands that only name a runner, such as
 pass. `script-pins` covers `go run pkg@version`.
 
 It does not see a command in a workflow value other than `run:` or `env:`, such
-as a matrix entry. In a here-document or a string of several lines, it reads
-each line as a command.
+as a matrix entry. It reads a here-document only when a shell runs it. The value
+of a variable can be a message or a command, so a line or a part after `;` that
+starts with a runner counts as a call.
 
 `script-pins` and `tool-runners` exit 2 on a file that they cannot parse, and on
 a path that names no tracked file.
