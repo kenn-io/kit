@@ -33,7 +33,10 @@ func TestProcessAliveRejectsUnreapedChild(t *testing.T) {
 	removed, err := store.CleanupDead()
 	require.NoError(t, err)
 	assert.Equal(t, 1, removed)
-	require.NoError(t, cmd.Wait())
-	// Model reaping between the successful signal and the stat read.
-	assert.True(t, processHasExited(cmd.Process.Pid))
+	// Reap the zombie just as the next check goes to read /proc.
+	alive := processAlive(cmd.Process.Pid, func(pid int) bool {
+		require.NoError(t, cmd.Wait())
+		return processHasExited(pid)
+	})
+	assert.False(t, alive)
 }

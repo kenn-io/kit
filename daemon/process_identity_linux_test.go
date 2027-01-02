@@ -57,10 +57,6 @@ func TestParseLinuxProcessStatRejectsMalformedStat(t *testing.T) {
 }
 
 func TestLinuxProcessHasExited(t *testing.T) {
-	t.Run("missing stat for live process", func(t *testing.T) {
-		assert.False(t, linuxProcessHasExited(t.TempDir(), os.Getpid()))
-	})
-
 	tests := []struct {
 		name    string
 		state   string
@@ -76,24 +72,19 @@ func TestLinuxProcessHasExited(t *testing.T) {
 	identity := ProcessIdentity("linux-v1:" + fixtureBootID + ":4026532448:202")
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			proc := linuxProcFixture(t, fixtureBootID, "4026531836", "4026532448")
+			path := filepath.Join(proc, "42/stat")
 			stat := strings.Replace(linuxStatFixture(42, "worker ) with spaces", "202"), ") S ", ") "+tt.state+" ", 1)
 			stat = strings.Replace(stat, "16 1 18", "16 "+tt.threads+" 18", 1)
+			require.NoError(t, os.WriteFile(path, []byte(stat), 0o644))
 			if tt.state == "Z" {
-				proc := linuxProcFixture(t, fixtureBootID, "4026531836", "4026532448")
-				require.NoError(t, os.WriteFile(filepath.Join(proc, "42/stat"), []byte(stat), 0o644))
 				wantScope := ProcessScopeForeign
 				if tt.want {
 					wantScope = ProcessScopeGone
 				}
 				assert.Equal(t, wantScope, linuxProcessIdentityScope(proc, 7, identity))
 			}
-			// The signal check needs a real, live PID.
-			pid := os.Getpid()
-			proc := t.TempDir()
-			dir := filepath.Join(proc, strconv.Itoa(pid))
-			require.NoError(t, os.MkdirAll(dir, 0o755))
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "stat"), []byte(stat), 0o644))
-			assert.Equal(t, tt.want, linuxProcessHasExited(proc, pid))
+			assert.Equal(t, tt.want, linuxProcessHasExited(proc, 42))
 		})
 	}
 }

@@ -272,9 +272,7 @@ func processHasExited(pid int) bool {
 
 func linuxProcessHasExited(procRoot string, pid int) bool {
 	exited, _, err := readLinuxProcessStat(procRoot, pid)
-	// Reaping can leave zero threads or remove stat entirely. Neither proves
-	// exit: exec can also show zero threads, and hidepid can hide stat.
-	return (err == nil && exited) || errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+	return err == nil && exited
 }
 
 func readLinuxProcessStat(procRoot string, pid int) (exited bool, startTicks string, err error) {
