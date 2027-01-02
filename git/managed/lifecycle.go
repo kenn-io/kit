@@ -418,7 +418,11 @@ func createWorktreeOnDisk(ctx context.Context, opts CreateWorktreeOptions, prepa
 		return result.creationFailure(ctx, opts.FailureCleanup, err)
 	}
 	if hookScript != "" {
-		if err := runLifecycleHook(ctx, hookScript, root, path, branch, opts.WorktreeName, opts.HookEnvironmentPrefix); err != nil {
+		hookPath := path
+		if registeredPath, ok := registeredWorktreePath(ctx, execution, root, path); ok {
+			hookPath = registeredHookPath(path, registeredPath)
+		}
+		if err := runLifecycleHook(ctx, hookScript, root, hookPath, branch, opts.WorktreeName, opts.HookEnvironmentPrefix); err != nil {
 			return result.creationFailure(ctx, opts.FailureCleanup, err)
 		}
 		result.HookRan, result.HookScript = true, hookScript
@@ -1410,6 +1414,20 @@ func classifyWorktreeGitError(out []byte, err error) error {
 		return fmt.Errorf("%w: %w: %s", ErrWorktreeDestinationExists, err, detail)
 	}
 	return fmt.Errorf("git: %w: %s", err, detail)
+}
+
+// registeredWorktreePath returns Git's registered worktree path for path, if found.
+func registeredWorktreePath(ctx context.Context, execution lifecycleExecution, root, path string) (string, bool) {
+	out, err := execution.run(ctx, root, "worktree", "list", "--porcelain")
+	if err != nil {
+		return "", false
+	}
+	for _, entry := range gitworktree.ParsePorcelain(string(out)) {
+		if sameWorktreePath(entry.Path, path) {
+			return entry.Path, true
+		}
+	}
+	return "", false
 }
 
 // registeredHookPath returns Git's registered path spelling when it matches

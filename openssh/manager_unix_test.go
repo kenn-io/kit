@@ -500,92 +500,96 @@ func TestDisconnectWaitsForSocketDrainAfterExitReturns(t *testing.T) {
 }
 
 func TestDisconnectBoundsSocketDrainAndPreservesListener(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
 	fake := newFakeSSH()
 	manager, err := NewPersistentManager(newSocketDir(t), PersistentConfig{
 		RunSSH:                  fake.run,
-		CleanupTimeout:          5 * time.Millisecond, //nolint:kennlint // deadlinetest: deadline expiry is asserted while the real Unix socket remains open
+		CleanupTimeout:          5 * time.Millisecond, //nolint:kennlint // deadlinetest: deadline assertions use virtual time after the real listener starts
 		EstablishPollInterval:   time.Millisecond,
 		MaximumControlPathBytes: 1_000,
 	})
-	require.NoError(err)
+	require.NoError(t, err)
 	_, err = manager.Connect(t.Context(), "studio", testTarget("wes@studio"))
-	require.NoError(err)
+	require.NoError(t, err)
 	t.Cleanup(fake.closeAll)
 	fake.onExit = func(context.Context) (int, error) { return 0, nil }
 
-	err = manager.Disconnect(t.Context(), "studio")
-
-	require.ErrorIs(err, context.DeadlineExceeded)
 	path := manager.SocketPath("studio", testTarget("wes@studio"))
-	assert.FileExists(path)
-	assert.Equal(StateStopping, manager.State("studio"))
-	entry := manager.host("studio", false)
-	entry.mu.Lock()
-	stoppingGeneration := entry.generation
-	entry.mu.Unlock()
-	arguments, argumentsErr := manager.ConnectionArguments("studio", stoppingGeneration)
-	require.NoError(argumentsErr)
-	masterlessArguments, argumentsErr := ClientArguments("")
-	require.NoError(argumentsErr)
-	assert.Equal(masterlessArguments, arguments)
-	callsBeforeRecovery := len(fake.callsSnapshot())
-	alive, aliveErr := manager.IsAlive(
-		t.Context(), "studio", stoppingGeneration,
-	)
-	assert.False(alive)
-	require.ErrorIs(aliveErr, ErrConnectionChanged)
-	assert.Len(fake.callsSnapshot(), callsBeforeRecovery)
-	err = manager.Disconnect(t.Context(), "studio")
-	require.ErrorIs(err, context.DeadlineExceeded)
-	assert.Len(fake.callsSnapshot(), callsBeforeRecovery)
-	assert.Equal(StateStopping, manager.State("studio"))
+	var callsBeforeRecovery int
+	// Use virtual time so socket inspection cannot spend the cleanup deadline
+	// before the exit command runs. Start the listener outside virtual time:
+	// its accept loop waits on real I/O, which would stop the virtual clock.
+	synctest.Test(t, func(t *testing.T) {
+		err := manager.Disconnect(t.Context(), "studio")
 
-	_, err = manager.Connect(t.Context(), "studio", testTarget("wes@studio"))
-	require.ErrorIs(err, context.DeadlineExceeded)
-	assert.Len(fake.callsSnapshot(), callsBeforeRecovery)
-	assert.Equal(StateStopping, manager.State("studio"))
-	require.NoError(fake.closeSocket(path, false))
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.FileExists(t, path)
+		assert.Equal(t, StateStopping, manager.State("studio"))
+		entry := manager.host("studio", false)
+		entry.mu.Lock()
+		stoppingGeneration := entry.generation
+		entry.mu.Unlock()
+		arguments, argumentsErr := manager.ConnectionArguments("studio", stoppingGeneration)
+		require.NoError(t, argumentsErr)
+		masterlessArguments, argumentsErr := ClientArguments("")
+		require.NoError(t, argumentsErr)
+		assert.Equal(t, masterlessArguments, arguments)
+		callsBeforeRecovery = len(fake.callsSnapshot())
+		alive, aliveErr := manager.IsAlive(
+			t.Context(), "studio", stoppingGeneration,
+		)
+		assert.False(t, alive)
+		require.ErrorIs(t, aliveErr, ErrConnectionChanged)
+		assert.Len(t, fake.callsSnapshot(), callsBeforeRecovery)
+		err = manager.Disconnect(t.Context(), "studio")
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Len(t, fake.callsSnapshot(), callsBeforeRecovery)
+		assert.Equal(t, StateStopping, manager.State("studio"))
+
+		_, err = manager.Connect(t.Context(), "studio", testTarget("wes@studio"))
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Len(t, fake.callsSnapshot(), callsBeforeRecovery)
+		assert.Equal(t, StateStopping, manager.State("studio"))
+		require.NoError(t, fake.closeSocket(path, false))
+	})
 
 	generation, err := manager.Connect(
 		t.Context(), "studio", testTarget("wes@studio"),
 	)
-	require.NoError(err)
-	assert.Positive(generation)
-	assert.Equal(StateConnected, manager.State("studio"))
-	assert.Equal(
+	require.NoError(t, err)
+	assert.Positive(t, generation)
+	assert.Equal(t, StateConnected, manager.State("studio"))
+	assert.Equal(t,
 		[]string{"spawn", "check"},
 		fake.operationKinds()[callsBeforeRecovery:],
 	)
 }
 
 func TestDisconnectBoundsExitCommand(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
 	fake := newFakeSSH()
 	manager, err := NewPersistentManager(newSocketDir(t), PersistentConfig{
 		RunSSH:                  fake.run,
-		CleanupTimeout:          10 * time.Millisecond, //nolint:kennlint // deadlinetest: the fake exit command waits for its context deadline
+		CleanupTimeout:          10 * time.Millisecond, //nolint:kennlint // deadlinetest: deadline assertions use virtual time after the real listener starts
 		EstablishPollInterval:   time.Millisecond,
 		MaximumControlPathBytes: 1_000,
 	})
-	require.NoError(err)
+	require.NoError(t, err)
 	_, err = manager.Connect(t.Context(), "studio", testTarget("wes@studio"))
-	require.NoError(err)
+	require.NoError(t, err)
 	t.Cleanup(fake.closeAll)
-	deadlineObserved := make(chan bool, 1)
+	deadlineObserved := false
 	fake.onExit = func(ctx context.Context) (int, error) {
 		_, bounded := ctx.Deadline()
-		deadlineObserved <- bounded
+		deadlineObserved = bounded
 		<-ctx.Done()
 		return -1, ctx.Err()
 	}
 
-	err = manager.Disconnect(t.Context(), "studio")
-
-	require.ErrorIs(err, context.DeadlineExceeded)
-	assert.True(<-deadlineObserved)
+	// Start the listener outside virtual time, as in the socket-drain test.
+	synctest.Test(t, func(t *testing.T) {
+		err := manager.Disconnect(t.Context(), "studio")
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.True(t, deadlineObserved)
+	})
 }
 
 func TestPersistentManagerReportsTypedSpawnFailure(t *testing.T) {

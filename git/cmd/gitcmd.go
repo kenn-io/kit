@@ -151,7 +151,7 @@ func (r Runner) Command(ctx context.Context, dir string, args ...string) *exec.C
 		cmd.WaitDelay = r.WaitDelay
 	}
 	cmd.Dir = dir
-	cmd.Env, _ = r.commandEnv(ctx, dir, args)
+	cmd.Env, _, _ = r.commandEnv(ctx, dir, args)
 	return cmd
 }
 
@@ -169,7 +169,8 @@ func (r Runner) Run(ctx context.Context, dir string, stdin io.Reader, args ...st
 	}
 	cmd.Dir = dir
 	var cleanup func()
-	cmd.Env, cleanup = r.commandEnv(ctx, dir, args)
+	var trustErr error
+	cmd.Env, cleanup, trustErr = r.commandEnv(ctx, dir, args)
 	defer cleanup()
 	cmd.Stdin = stdin
 
@@ -202,11 +203,16 @@ func (r Runner) Run(ctx context.Context, dir string, stdin io.Reader, args ...st
 		err = errors.Join(err, ErrStderrLimitExceeded)
 	}
 	if err != nil {
+		var attachedTrustErr error
+		if trustErr != nil && ctx.Err() == nil && !errors.Is(err, exec.ErrNotFound) {
+			attachedTrustErr = trustErr
+		}
 		return stdout.buffer.Bytes(), stderr.buffer.Bytes(), &GitError{
 			Dir:          dir,
 			Args:         append([]string(nil), args...),
 			Stderr:       strings.TrimSpace(stderr.buffer.String()),
 			Err:          err,
+			trustErr:     attachedTrustErr,
 			processState: cmd.ProcessState,
 		}
 	}
@@ -474,18 +480,26 @@ func nullGlobalConfigPath() string {
 // system scope is skipped here explicitly: git running with this env would
 // not honor those entries, and they must not be forwarded on its behalf.
 func readSafeDirectories(ctx context.Context, env []string, dir string) []string {
+	dirs, _ := readSafeDirectoriesWithError(ctx, env, dir)
+	return dirs
+}
+
+func readSafeDirectoriesWithError(ctx context.Context, env []string, dir string) ([]string, error) {
 	var dirs []string
 	for _, scope := range safeDirectoryScopes(env) {
 		entries, _, err := readSafeDirectoryScope(ctx, env, dir, scope, nil)
-		if errors.Is(err, errFilesystemAbandoned) || errors.Is(err, errGlobalReadFailed) || ctx.Err() != nil {
-			return nil
+		if errors.Is(err, errFilesystemAbandoned) || errors.Is(err, errGlobalReadFailed) {
+			return nil, err
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
 		if err != nil {
 			continue
 		}
 		dirs = append(dirs, entries...)
 	}
-	return dirs
+	return dirs, nil
 }
 
 // gitEnvBool reports whether env sets key to a value git's boolean parsing
@@ -522,7 +536,7 @@ func envValueForGOOS(env []string, key, goos string) (string, bool) {
 	return "", false
 }
 
-func (r Runner) commandEnv(ctx context.Context, dir string, args []string) ([]string, func()) {
+func (r Runner) commandEnv(ctx context.Context, dir string, args []string) ([]string, func(), error) {
 	cleanup := func() {}
 	base := r.Env
 	if base == nil {
@@ -545,12 +559,24 @@ func (r Runner) commandEnv(ctx context.Context, dir string, args []string) ([]st
 	}
 	config := []Config{{Key: "gc.auto", Value: "0"}, {Key: "maintenance.auto", Value: "false"}}
 	inheritedSafeDirectories := inheritedSafeDirectoryValues(env, r.StripEnv)
+	var trustErr error
 	if !r.DisableSafeDirectoryForward {
 		// Read from the runner's base env before stripping, so the entries come
 		// from the configuration this runner's environment would see, not from
 		// the process environment.
-		for _, trusted := range r.trust.read(ctx, base, dir) {
-			config = append(config, Config{Key: "safe.directory", Value: trusted})
+		var trustedDirs []string
+		trustedDirs, trustErr = r.trust.readWithError(ctx, base, dir)
+		if trustErr != nil {
+			// When system or global config remains active, clear safe.directory
+			// at command scope so a failed global read cannot leave unrevoked
+			// entries trusted.
+			if !r.NoSystemConfig || !r.NullGlobalConfig {
+				config = append(config, Config{Key: "safe.directory", Value: ""})
+			}
+		} else {
+			for _, trusted := range trustedDirs {
+				config = append(config, Config{Key: "safe.directory", Value: trusted})
+			}
 		}
 	}
 	for _, trusted := range inheritedSafeDirectories {
@@ -605,7 +631,7 @@ func (r Runner) commandEnv(ctx context.Context, dir string, args []string) ([]st
 	env = append(env, fmt.Sprintf(
 		"GIT_CONFIG_COUNT=%d", configOffset+len(config),
 	))
-	return env, cleanup
+	return env, cleanup, trustErr
 }
 
 func inheritedSafeDirectoryValues(
@@ -645,6 +671,7 @@ type GitError struct {
 	// Err is the underlying execution or output-capture error.
 	Err error
 
+	trustErr     error
 	processState *os.ProcessState
 }
 
@@ -656,18 +683,25 @@ func (e *GitError) Error() string {
 			stderr = strings.ReplaceAll(stderr, arg, args[i])
 		}
 	}
-	if e.Stderr == "" {
-		return fmt.Sprintf("git %s: %v", strings.Join(args, " "), e.Err)
+	base := fmt.Sprintf("git %s: %v", strings.Join(args, " "), e.Err)
+	if e.Stderr != "" {
+		if errors.Is(e.Err, ErrStderrLimitExceeded) {
+			stderr = redact.CutText(stderr)
+		} else {
+			stderr = redact.Text(stderr)
+		}
+		base = fmt.Sprintf("%s: %s", base, stderr)
 	}
-	if errors.Is(e.Err, ErrStderrLimitExceeded) {
-		stderr = redact.CutText(stderr)
-	} else {
-		stderr = redact.Text(stderr)
+	if e.trustErr != nil {
+		return fmt.Sprintf("%s (safe.directory forwarding failed: %v)", base, e.trustErr)
 	}
-	return fmt.Sprintf("git %s: %v: %s", strings.Join(args, " "), e.Err, stderr)
+	return base
 }
 
 func (e *GitError) Unwrap() error {
+	if e.trustErr != nil {
+		return errors.Join(e.Err, e.trustErr)
+	}
 	return e.Err
 }
 

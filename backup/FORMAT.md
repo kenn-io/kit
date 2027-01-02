@@ -2,7 +2,7 @@
 type: Reference
 title: "Backup Repository Format"
 description: "On-disk layout and interoperability rules for backup repositories."
-generated: { by: claude-code/claude-opus-5.6, at: "2027-01-02T10:09:10Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2027-01-02T11:25:32Z" }
 ---
 
 # Backup Repository Format
@@ -637,12 +637,12 @@ Publication follows this order:
 2. Read every copied blob back from its replacement pack and check its content
    hash.
 3. Write and sync one merged index containing every live blob, then read it back
-   and check its hash.
+   and compare it with what was written.
 4. Remove every previously inventoried index, syncing the index directory.
 5. Remove obsolete packs, syncing each affected shard directory.
 
 If a read-back fails, `Prune` returns an error and keeps every old index and
-pack. It removes a damaged merged index at once, because every operation loads
+pack. It removes a wrong merged index at once, because every operation loads
 all indexes. A damaged replacement pack stays unindexed until the next `Prune`
 collects it. The operating system can answer a read-back from memory, so this
 check cannot find every disk fault.

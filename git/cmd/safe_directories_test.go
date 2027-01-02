@@ -286,29 +286,39 @@ func TestGlobalConfigDiscovery(t *testing.T) {
 
 		binDir := t.TempDir()
 		wrapper := filepath.Join(binDir, "git")
-		script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"var\" ] && [ \"$2\" = \"GIT_CONFIG_GLOBAL\" ]; then\n  exit \"$PROBE_EXIT\"\nfi\nexec %q \"$@\"\n", realGit)
+		script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"var\" ] && [ \"$2\" = \"GIT_CONFIG_GLOBAL\" ]; then\n  echo 'fatal: simulated discovery failure' >&2\n  exit \"$PROBE_EXIT\"\nfi\nif [ \"$1\" = \"status\" ]; then\n  echo 'fatal: detected dubious ownership in repository' >&2\n  exit 128\nfi\nexec %q \"$@\"\n", realGit)
 		require.NoError(t, os.WriteFile(wrapper, []byte(script), 0o700))
 		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 		env := append(baseEnv(t, systemCfg), "HOME="+home, "XDG_CONFIG_HOME="+xdg)
-		for _, tc := range []struct {
-			name string
-			exit string
-			want []string
-		}{
-			{"failure discards system trust", "128", nil},
-			{"unknown variable uses both global files", "129", []string{"/system", "", "/home"}},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				runner := New()
-				runner.Env = append(slices.Clone(env), "PROBE_EXIT="+tc.exit)
-				for range 2 {
-					cmd := runner.Command(t.Context(), dir, "status")
-					assert.Equal(t, tc.want, gitConfigValues(strings.Join(cmd.Env, "\n"), "safe.directory"))
-				}
-				assert.Equal(t, tc.want, readSafeDirectories(t.Context(), runner.Env, dir))
-			})
-		}
+		t.Run("unknown variable uses both global files", func(t *testing.T) {
+			runner := New()
+			runner.Env = append(slices.Clone(env), "PROBE_EXIT=129")
+			want := []string{"/system", "", "/home"}
+			for range 2 {
+				cmd := runner.Command(t.Context(), dir, "status")
+				assert.Equal(t, want, gitConfigValues(strings.Join(cmd.Env, "\n"), "safe.directory"))
+			}
+			dirs, readErr := readSafeDirectoriesWithError(t.Context(), runner.Env, dir)
+			require.NoError(t, readErr)
+			assert.Equal(t, want, dirs)
+		})
+
+		env = append(env, "PROBE_EXIT=128")
+		runner := New()
+		runner.Env = slices.Clone(env)
+		assert.Empty(t, gitConfigValues(strings.Join(runner.Command(t.Context(), dir, "status").Env, "\n"), "safe.directory"))
+		assert.Empty(t, readSafeDirectories(t.Context(), env, dir))
+
+		_, _, runErr := runner.Run(t.Context(), dir, nil, "status")
+		require.Error(t, runErr)
+		assert.True(t, IsExitCode(runErr, 128))
+		require.ErrorIs(t, runErr, errGlobalReadFailed)
+		msg := runErr.Error()
+		assert.Contains(t, msg, "dubious ownership")
+		assert.Contains(t, msg, "simulated discovery failure")
+		assert.Less(t, strings.Index(msg, "dubious ownership"), strings.Index(msg, "simulated discovery failure"),
+			"requested command stderr must precede the safe.directory discovery error")
 	})
 
 	t.Run("Windows home without git var", func(t *testing.T) {
@@ -322,6 +332,136 @@ func TestGlobalConfigDiscovery(t *testing.T) {
 		assert.Equal(t, []string{"/share"}, readSafeDirectories(t.Context(), env, dir))
 		require.NoError(t, os.Rename(share, share+"-offline"))
 		assert.Equal(t, []string{"/profile"}, readSafeDirectories(t.Context(), env, dir))
+	})
+
+	t.Run("malformed GIT_CONFIG_GLOBAL discards system trust and surfaces error", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("requires POSIX wrapper script")
+		}
+		realGit, err := exec.LookPath("git")
+		require.NoError(t, err)
+
+		dir := t.TempDir()
+		systemCfg := filepath.Join(dir, "system")
+		badGlobal := filepath.Join(dir, "bad-global")
+		require.NoError(t, os.WriteFile(systemCfg, []byte("[safe]\n directory = /system\n"), 0o600))
+		require.NoError(t, os.WriteFile(badGlobal, []byte("[broken\n"), 0o600))
+
+		binDir := t.TempDir()
+		wrapper := filepath.Join(binDir, "git")
+		script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"status\" ]; then\n  echo 'fatal: detected dubious ownership in repository' >&2\n  exit 128\nfi\nexec %q \"$@\"\n", realGit)
+		require.NoError(t, os.WriteFile(wrapper, []byte(script), 0o700))
+		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		env := append(baseEnv(t, systemCfg), "GIT_CONFIG_GLOBAL="+badGlobal)
+		dirs, readErr := readSafeDirectoriesWithError(t.Context(), env, dir)
+		assert.Empty(t, dirs)
+		require.ErrorIs(t, readErr, errGlobalReadFailed)
+
+		runner := New()
+		runner.Env = slices.Clone(env)
+		for range 2 {
+			assert.Empty(t, gitConfigValues(strings.Join(runner.Command(t.Context(), dir, "status").Env, "\n"), "safe.directory"))
+			_, _, runErr := runner.Run(t.Context(), dir, nil, "status")
+			require.Error(t, runErr)
+			assert.True(t, IsExitCode(runErr, 128))
+			require.ErrorIs(t, runErr, errGlobalReadFailed)
+			msg := runErr.Error()
+			assert.Contains(t, msg, "dubious ownership")
+			assert.Contains(t, msg, "bad config line")
+			assert.Less(t, strings.Index(msg, "dubious ownership"), strings.Index(msg, "bad config line"))
+		}
+	})
+
+	t.Run("corrupted GIT_CONFIG_GLOBAL resets trust when NullGlobalConfig or NoSystemConfig is false", func(t *testing.T) {
+		dir := t.TempDir()
+		systemCfg := filepath.Join(dir, "system")
+		home := filepath.Join(dir, "home")
+		override := filepath.Join(dir, "override")
+		require.NoError(t, os.MkdirAll(home, 0o700))
+		require.NoError(t, os.WriteFile(systemCfg, []byte("[safe]\n directory =\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[safe]\n directory = /home-trusted\n"), 0o600))
+		require.NoError(t, os.WriteFile(override, []byte("[safe]\n directory =\n"), 0o600))
+
+		env := append(baseEnv(t, systemCfg), "HOME="+home, "GIT_CONFIG_GLOBAL="+override)
+		for _, tc := range []struct {
+			name             string
+			noSystemConfig   bool
+			nullGlobalConfig bool
+			wantSafeDirs     []string
+		}{
+			{name: "both disabled", noSystemConfig: true, nullGlobalConfig: true, wantSafeDirs: nil},
+			{name: "system active", noSystemConfig: false, nullGlobalConfig: true, wantSafeDirs: []string{""}},
+			{name: "global active", noSystemConfig: true, nullGlobalConfig: false, wantSafeDirs: []string{""}},
+			{name: "both active", noSystemConfig: false, nullGlobalConfig: false, wantSafeDirs: []string{""}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				require.NoError(t, os.WriteFile(override, []byte("[safe]\n directory =\n"), 0o600))
+				runner := New()
+				runner.Env = slices.Clone(env)
+				runner.NoSystemConfig = tc.noSystemConfig
+				runner.NullGlobalConfig = tc.nullGlobalConfig
+
+				// Warm the runner cache twice while override is valid.
+				for range 2 {
+					assert.Equal(t, []string{"", ""}, gitConfigValues(strings.Join(runner.Command(t.Context(), dir, "status").Env, "\n"), "safe.directory"))
+				}
+
+				// Corrupt GIT_CONFIG_GLOBAL: StripEnv removes GIT_CONFIG_GLOBAL,
+				// so when NullGlobalConfig is false Git reads ~/.gitconfig unless
+				// safe.directory is explicitly reset at command scope.
+				require.NoError(t, os.WriteFile(override, []byte("[broken\n"), 0o600))
+				assert.Equal(t, tc.wantSafeDirs, gitConfigValues(strings.Join(runner.Command(t.Context(), dir, "status").Env, "\n"), "safe.directory"))
+			})
+		}
+	})
+
+	t.Run("disappearing wrapper exit 1 discards system trust and surfaces error", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("requires POSIX wrapper script")
+		}
+		realGit, err := exec.LookPath("git")
+		require.NoError(t, err)
+
+		dir := t.TempDir()
+		systemCfg := filepath.Join(dir, "system")
+		home := filepath.Join(dir, "home")
+		xdg := filepath.Join(dir, "xdg")
+		require.NoError(t, os.MkdirAll(home, 0o700))
+		require.NoError(t, os.MkdirAll(filepath.Join(xdg, "git"), 0o700))
+		require.NoError(t, os.WriteFile(systemCfg, []byte("[safe]\n directory = /system\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(xdg, "git", "config"), []byte("[safe]\n directory = /xdg\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[safe]\n directory =\n"), 0o600))
+
+		binDir := t.TempDir()
+		wrapper := filepath.Join(binDir, "git")
+		// Delete the temporary wrapper file right before real git reads it so
+		// git config --file exits 1 (missing file).
+		script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"config\" ] && [ \"$2\" = \"--file\" ]; then\n  case \"$3\" in\n    *kit-gitconfig-*) rm -f \"$3\" ;;\n  esac\nfi\nif [ \"$1\" = \"status\" ]; then\n  echo 'fatal: detected dubious ownership in repository' >&2\n  exit 128\nfi\nexec %q \"$@\"\n", realGit)
+		require.NoError(t, os.WriteFile(wrapper, []byte(script), 0o700))
+		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		env := append(baseEnv(t, systemCfg), "HOME="+home, "XDG_CONFIG_HOME="+xdg)
+		dirs, readErr := readSafeDirectoriesWithError(t.Context(), env, dir)
+		assert.Empty(t, dirs)
+		require.ErrorIs(t, readErr, errGlobalReadFailed)
+
+		runner := New()
+		runner.Env = slices.Clone(env)
+		assert.Empty(t, gitConfigValues(strings.Join(runner.Command(t.Context(), dir, "status").Env, "\n"), "safe.directory"))
+
+		_, _, runErr := runner.Run(t.Context(), dir, nil, "status")
+		require.Error(t, runErr)
+		assert.True(t, IsExitCode(runErr, 128))
+		require.ErrorIs(t, runErr, errGlobalReadFailed)
+		assert.Contains(t, runErr.Error(), "exit status 1")
+		assert.Contains(t, runErr.Error(), "dubious ownership")
+
+		// Even when NoSystemConfig is false, a failed global read clears
+		// safe.directory at command scope so revoked system trust is not used.
+		systemRunner := runner
+		systemRunner.NoSystemConfig = false
+		assert.Equal(t, []string{""}, gitConfigValues(strings.Join(systemRunner.Command(t.Context(), dir, "status").Env, "\n"), "safe.directory"))
 	})
 
 	t.Run("no global paths configured preserves system trust", func(t *testing.T) {
