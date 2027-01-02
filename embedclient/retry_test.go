@@ -345,7 +345,7 @@ func TestInvalidVectorProbeRetryCancellation(t *testing.T) {
 		require.NoError(t, err)
 		_, err = client.Embed(ctx, oneText())
 		assert.Equal(t, 2, calls)
-		assert.ErrorIs(t, err, context.Canceled)
+		require.ErrorIs(t, err, context.Canceled)
 		assert.ErrorIs(t, err, embedclient.ErrInvalidVector)
 	})
 }
@@ -443,9 +443,9 @@ func TestInvalidVectorRetryBackpressure(t *testing.T) {
 				case 1:
 					body = `{"data":[{"embedding":[0,0]}]}`
 				case 2, 4:
-					return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {"1"}, "Server": {"kennembed"}}, Body: http.NoBody}, nil
+					return &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"1"}, "Server": {"kennembed"}}, Body: http.NoBody}, nil
 				}
-				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 			})},
 		})
 		require.NoError(t, err)
