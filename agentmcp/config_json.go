@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/tailscale/hujson"
 	"go.kenn.io/kit/internal/ownership"
@@ -18,7 +19,10 @@ func planJSON(agent Agent, original []byte, name string, entry map[string]any, o
 	if agent == AgentGemini && len(input) >= 3 && bytes.HasPrefix(input, []byte{0xef, 0xbb, 0xbf}) {
 		bom, input = bytes.Clone(input[:3]), input[3:]
 	}
-	if len(input) == 0 {
+	if !utf8.Valid(input) {
+		return plan{}, errors.New("MCP config must be valid UTF-8")
+	}
+	if len(bytes.TrimSpace(input)) == 0 {
 		input = []byte("{}")
 	}
 	root, err := hujson.Parse(input)
@@ -30,9 +34,16 @@ func planJSON(agent Agent, original []byte, name string, entry map[string]any, o
 	}
 	standard := root.Clone()
 	standard.Standardize()
+	packed := standard.Pack()
 	var doc map[string]jsontext.Value
-	if err := json.Unmarshal(standard.Pack(), &doc); err != nil {
-		return plan{}, err
+	preserveEscapes := false
+	if err := json.Unmarshal(packed, &doc); err != nil {
+		// Accept lone UTF-16 surrogates (e.g. \ud83d) that JavaScript tools
+		// write, and skip reformatting so untouched escapes stay verbatim.
+		if err := json.Unmarshal(packed, &doc, jsontext.AllowInvalidUTF8(true)); err != nil {
+			return plan{}, err
+		}
+		preserveEscapes = true
 	}
 	if doc == nil {
 		return plan{}, errors.New("MCP config must be an object")
@@ -41,7 +52,7 @@ func planJSON(agent Agent, original []byte, name string, entry map[string]any, o
 	raw, hasServers := doc["mcpServers"]
 	hasServers = hasServers && raw.Kind() != 'n' // A null section is empty.
 	if hasServers {
-		if err := json.Unmarshal(raw, &servers); err != nil {
+		if err := json.Unmarshal(raw, &servers, jsontext.AllowInvalidUTF8(true)); err != nil {
 			return plan{}, errors.New("mcpServers must be an object")
 		}
 	}
@@ -69,11 +80,11 @@ func planJSON(agent Agent, original []byte, name string, entry map[string]any, o
 				return plan{}, err
 			}
 		}
-		if err := previous.Canonicalize(); err != nil {
+		if err := previous.Canonicalize(jsontext.AllowInvalidUTF8(true)); err != nil {
 			return plan{}, err
 		}
 		canonical := jsontext.Value(bytes.Clone(encoded))
-		if err := canonical.Canonicalize(); err != nil {
+		if err := canonical.Canonicalize(jsontext.AllowInvalidUTF8(true)); err != nil {
 			return plan{}, err
 		}
 		if bytes.Equal(previous, canonical) {
@@ -125,8 +136,9 @@ func planJSON(agent Agent, original []byte, name string, entry map[string]any, o
 		}
 	}
 	// HuJSON formatting adds trailing commas to commented documents, while
-	// some clients accept comments but reject trailing commas. Keep their layout.
-	if root.IsStandard() {
+	// some clients accept comments but reject trailing commas, and formatting
+	// rewrites lone UTF-16 surrogate escapes to U+FFFD. Keep their layout.
+	if root.IsStandard() && !preserveEscapes {
 		root.Format()
 	}
 	bom = append(bom, root.Pack()...)
@@ -150,7 +162,7 @@ func jsonServersHaveLiteralCredential(servers map[string]jsontext.Value, name st
 			continue
 		}
 		var fields map[string]any
-		if json.Unmarshal(raw, &fields) == nil && entryHasLiteralCredential(fields) {
+		if json.Unmarshal(raw, &fields, jsontext.AllowInvalidUTF8(true)) == nil && entryHasLiteralCredential(fields) {
 			return true
 		}
 	}

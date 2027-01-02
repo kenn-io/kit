@@ -89,7 +89,11 @@ func TestFaceBoxValidation(t *testing.T) {
 func TestEmbedFacesRetries(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if calls.Add(1) == 1 {
+		switch calls.Add(1) {
+		case 1:
+			http.Error(w, "json: unsupported value: NaN", http.StatusInternalServerError)
+			return
+		case 2:
 			w.Header().Set("Retry-After", "1")
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
@@ -97,13 +101,13 @@ func TestEmbedFacesRetries(t *testing.T) {
 		assert.NoError(t, json.MarshalWrite(w, FaceResponse{Model: FaceModel, Revision: FaceRevision, Recipe: FaceRecipe, Data: []FaceResult{{Index: 0}}}, json.FormatNilSliceAsNull(true)))
 	}))
 	defer server.Close()
-	client, err := faceTestClient(server.URL, Retry{MaxAttempts: 2, InitialBackoff: time.Millisecond, MaxRetryAfter: time.Millisecond})
+	client, err := faceTestClient(server.URL, Retry{MaxAttempts: 3, InitialBackoff: time.Millisecond, MaxRetryAfter: time.Millisecond})
 	require.NoError(t, err)
 	result, err := client.EmbedFaces(t.Context(), []byte("preview"), []FaceBox{{Width: 1, Height: 1}})
 	require.NoError(t, err)
 	require.Len(t, result.Data, 1)
 	assert.Nil(t, result.Data[0].Embedding)
-	assert.Equal(t, int32(2), calls.Load())
+	assert.Equal(t, int32(3), calls.Load())
 }
 
 func TestEmbedFacesBatches(t *testing.T) {

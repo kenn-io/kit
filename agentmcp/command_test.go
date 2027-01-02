@@ -63,6 +63,7 @@ func TestCommand(t *testing.T) {
 			command, err := agentmcp.Command(tc.agent, tc.serverName, tc.server)
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
+				require.ErrorIs(t, err, agentmcp.ErrCommandUnavailable)
 			} else {
 				require.NoError(t, err)
 				argv, err := shlex.Split(command.POSIX)

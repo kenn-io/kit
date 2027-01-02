@@ -10,7 +10,8 @@ func NewCursor(command Command) (Adapter, error) {
 var cursorCapabilities = Capabilities{
 	Modes: []Mode{Interactive, NonInteractive}, Resume: true,
 	OutputFormats: []OutputFormat{OutputText, OutputJSON, OutputJSONL}, Model: true,
-	ApprovalModes: []ApprovalMode{ApprovalNever, ApprovalBypass},
+	ApprovalModes:  []ApprovalMode{ApprovalNever, ApprovalBypass},
+	TrustWorkspace: true,
 }
 
 func buildCursor(a *adapter, sessionID string, request Request) (Invocation, error) {
@@ -34,6 +35,9 @@ func buildCursor(a *adapter, sessionID string, request Request) (Invocation, err
 	}
 	if request.Model != "" {
 		args = append(args, "--model", request.Model)
+	}
+	if request.TrustWorkspace {
+		args = append(args, "--trust")
 	}
 	switch request.Approval {
 	case ApprovalNever:

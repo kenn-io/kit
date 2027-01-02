@@ -2,6 +2,7 @@ package agentcli
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 )
 
@@ -99,7 +100,23 @@ func buildPi(a *adapter, sessionID string, request Request) (Invocation, error) 
 	if len(request.DeniedTools) != 0 {
 		args = append(args, "--exclude-tools", strings.Join(request.DeniedTools, ","))
 	}
-	prompt := request.Prompt
+	files := piPromptFiles(request.Prompt.Files)
+	if mode == NonInteractive {
+		if len(files) != 0 {
+			args = append(args, "--")
+			var err error
+			args, err = a.appendArgumentPrompt(args, Prompt{Files: files}, true)
+			if err != nil {
+				return Invocation{}, fmt.Errorf("build %s invocation: %w", Pi, err)
+			}
+		}
+		stdin, err := stdinPrompt(Prompt{Text: request.Prompt.Text})
+		if err != nil {
+			return Invocation{}, fmt.Errorf("build %s invocation: %w", Pi, err)
+		}
+		return Invocation{Argv: args, Stdin: stdin}, nil
+	}
+	prompt := Prompt{Text: request.Prompt.Text, Files: files}
 	if strings.HasPrefix(prompt.Text, "@") {
 		// Pi interprets any positional argument starting with '@' as a file attachment.
 		prompt.Text = " " + prompt.Text
@@ -107,11 +124,27 @@ func buildPi(a *adapter, sessionID string, request Request) (Invocation, error) 
 	if prompt.Text != "" || len(prompt.Files) != 0 {
 		args = append(args, "--")
 	}
-	args, err := appendArgumentPrompt(args, prompt, true)
+	args, err := a.appendArgumentPrompt(args, prompt, true)
 	if err != nil {
 		return Invocation{}, fmt.Errorf("build %s invocation: %w", Pi, err)
 	}
 	return Invocation{Argv: args}, nil
+}
+
+// piPromptFiles prefixes relative paths starting with '@' with "./" so Pi's
+// argument parser does not strip the leading '@' from the filename itself.
+func piPromptFiles(files []string) []string {
+	if len(files) == 0 {
+		return nil
+	}
+	out := make([]string, len(files))
+	for i, file := range files {
+		if !filepath.IsAbs(file) && strings.HasPrefix(file, "@") {
+			file = "./" + file
+		}
+		out[i] = file
+	}
+	return out
 }
 
 func validatePiRequest(mode Mode, request Request) error {

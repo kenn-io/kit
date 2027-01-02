@@ -34,7 +34,7 @@ func buildKiro(a *adapter, sessionID string, request Request) (Invocation, error
 	}
 	if request.Prompt.Text != "" || len(request.Prompt.Files) != 0 {
 		args = append(args, "--")
-		promptArgs, err := appendArgumentPrompt(args, request.Prompt, false)
+		promptArgs, err := a.appendArgumentPrompt(args, request.Prompt, false)
 		if err != nil {
 			return Invocation{}, fmt.Errorf("build %s invocation: %w", Kiro, err)
 		}

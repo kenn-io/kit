@@ -11,9 +11,9 @@
   unmarked entry is indistinguishable from kit's. Recording it needs a
   writable sidecar directory. An app that changes launch fields in its first
   release on this kit needs `--replace` once.
-- For owned updates Install records old and new fingerprints before the
-  config write and rolls back if the write fails unpublished; fresh installs
-  and takeovers record nothing before it. After it, the new one stands alone.
-  Check and PlanInstall never write the sidecar, and applications should have
-  version control ignore a workspace config's sidecar. Callers serialize
+- For fresh installs and owned updates Install records the ownership
+  fingerprints before the config write and rolls back if the write fails
+  unpublished; takeovers record nothing before it. After it, the new one stands
+  alone. Check and PlanInstall never write the sidecar, and applications should
+  have version control ignore a workspace config's sidecar. Callers serialize
   mutations of the same config path.

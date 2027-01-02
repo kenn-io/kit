@@ -171,6 +171,17 @@ func TestFillEmbedsAllPendingThenStops(t *testing.T) {
 	assert.Equal(0, again.Documents)
 }
 
+func fillClient(t *testing.T, url string) *embedclient.Client {
+	t.Helper()
+	client, err := embedclient.New(embedclient.Options{
+		Model:      embedconfig.Model{Name: "m", Dimensions: 2, Metric: embedconfig.MetricCosine, Normalization: embedconfig.NormalizationNone},
+		Deployment: embedconfig.Deployment{API: embedconfig.APIOpenAI, BaseURL: url},
+		Batch:      embedconfig.Batch{Items: 8},
+	})
+	require.NoError(t, err)
+	return client
+}
+
 func TestFillAndSearchAfterRequestRefusal(t *testing.T) {
 	for _, test := range []struct {
 		name   string
@@ -205,12 +216,7 @@ func TestFillAndSearchAfterRequestRefusal(t *testing.T) {
 				assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"data": []any{map[string]any{"index": 0, "embedding": []float32{float32(body.Input[0][0]), 1}}}}))
 			}))
 			t.Cleanup(server.Close)
-			client, err := embedclient.New(embedclient.Options{
-				Model:      embedconfig.Model{Name: "m", Dimensions: 2, Metric: embedconfig.MetricCosine, Normalization: embedconfig.NormalizationNone},
-				Deployment: embedconfig.Deployment{API: embedconfig.APIOpenAI, BaseURL: server.URL},
-				Batch:      embedconfig.Batch{Items: 8},
-			})
-			require.NoError(t, err)
+			client := fillClient(t, server.URL)
 			store := newMemStore()
 			store.content[1], store.content[2] = "abc", "def"
 			store.live = []int{7}
@@ -1296,4 +1302,40 @@ func TestFillCursorContinuesPastAllStalePage(t *testing.T) {
 	assert.Equal(t, int64(1), pending[0].Doc)
 	assert.True(t, store.embedded[2][1])
 	assert.True(t, store.embedded[3][1])
+}
+
+func TestFillIsolatesInvalidVectors(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Input []string `json:"input"`
+		}
+		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&req)) {
+			return
+		}
+		data := make([]map[string]any, len(req.Input))
+		for i, text := range req.Input {
+			v := []float32{1, 0}
+			if text == "bad" {
+				v[0] = 0
+			}
+			data[i] = map[string]any{"index": i, "embedding": v}
+		}
+		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"data": data}))
+	}))
+	t.Cleanup(server.Close)
+	client := fillClient(t, server.URL)
+	store := newMemStore()
+	store.content[1], store.content[2] = "bad", "last"
+	rejected := func(err error) bool {
+		api, ok := errors.AsType[*embedclient.APIError](err)
+		return ok && api.InputRejected()
+	}
+	stats, err := vector.Fill(t.Context(), store, 7, func(ctx context.Context, texts []string) ([][]float32, error) {
+		return client.EmbedTexts(ctx, embedconfig.RoleDocument, texts)
+	},
+		vector.WithFillBatchErrorIsolation[int64](rejected),
+		vector.WithFillEncodeError[int64](func(_ int64, err error) bool { return rejected(err) }))
+	require.NoError(t, err)
+	assert.Equal(t, 1, stats.Skipped)
+	assert.Len(t, store.vectors[7][2], 1)
 }

@@ -122,19 +122,17 @@ func (c *Client) recoverOllama(ctx context.Context, texts []string, vectors [][]
 	if unloadErr == nil && waitErr == nil {
 		return mergeVectors(vectors, indexes, recovered), nil
 	}
-	unloadErr = remapVectorIndex(unloadErr, batchIndex)
-	var reloadErr error
 	if waitErr == nil {
-		recovered, reloadErr = c.ollamaNativeEmbed(ctx, embedURL, inputs, nil, "")
+		recovered, reloadErr := c.ollamaNativeEmbed(ctx, embedURL, inputs, nil, "")
 		if reloadErr == nil {
 			return mergeVectors(vectors, indexes, recovered), nil
 		}
-		reloadErr = remapVectorIndex(reloadErr, batchIndex)
 	}
 	recovered, cpuErr := c.ollamaNativeEmbed(ctx, embedURL, inputs, &ollamaEmbedOptions{NumGPU: 0}, "0s")
 	if cpuErr != nil {
 		cpuErr = remapVectorIndex(cpuErr, batchIndex)
-		return nil, errors.Join(unloadErr, waitErr, reloadErr, fmt.Errorf("ollama CPU recovery: %w", cpuErr))
+		// Only the final attempt can tell callers whether the input failed.
+		return nil, fmt.Errorf("ollama CPU recovery: %w", cpuErr)
 	}
 	return mergeVectors(vectors, indexes, recovered), nil
 }
