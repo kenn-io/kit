@@ -65,7 +65,7 @@ func TestLinuxProcessHasExited(t *testing.T) {
 	}{
 		{"zombie", "Z", "1", true},
 		{"dead", "X", "1", true},
-		{"being reaped", "X", "0", true},
+		{"leader replaced during exec", "X", "0", false},
 		{"zombie leader with worker", "Z", "2", false},
 		{"running", "R", "1", false},
 	}
@@ -84,7 +84,12 @@ func TestLinuxProcessHasExited(t *testing.T) {
 				}
 				assert.Equal(t, wantScope, linuxProcessIdentityScope(proc, 7, identity))
 			}
-			assert.Equal(t, tt.want, linuxProcessHasExited(proc, 42))
+			// The signal check needs a real, live PID.
+			pid := os.Getpid()
+			dir := filepath.Join(proc, strconv.Itoa(pid))
+			require.NoError(t, os.MkdirAll(dir, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "stat"), []byte(stat), 0o644))
+			assert.Equal(t, tt.want, linuxProcessHasExited(proc, pid))
 		})
 	}
 }
