@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/hometest"
 )
 
 func TestParseOllamaName(t *testing.T) {
@@ -173,6 +174,43 @@ func TestResolveOllamaModelStore(t *testing.T) {
 	// Corrupt/non-GGUF blob is rejected by magic check.
 	_, err = ResolveOllamaModel("", "ollama:corrupt-blob")
 	require.ErrorContains(t, err, "not GGUF")
+
+	// Model with an adapter layer must be refused instead of silently serving the base model.
+	adapterDigest, _ := writeBlob([]byte("GGUF\x03\x00\x00\x00fake-adapter"))
+	writeManifest(filepath.Join("manifests", "registry.ollama.ai", "library", "tuned", "latest"), ollamaManifest{
+		SchemaVersion: 2,
+		MediaType:     ollamaMediaTypeManifest,
+		Layers: []ollamaLayer{
+			{MediaType: ollamaMediaTypeModel, Digest: ggufDigest, Size: 24},
+			{MediaType: ollamaMediaTypeAdapter, Digest: adapterDigest, Size: 20},
+		},
+	})
+	_, err = ResolveOllamaModel("", "ollama:tuned")
+	require.ErrorContains(t, err, "adapter")
+}
+
+func TestOllamaModelsDirTrimsQuotes(t *testing.T) {
+	home := hometest.Isolate(t)
+	defaultDir := filepath.Join(home, ".ollama", "models")
+
+	for _, tc := range []struct {
+		name string
+		env  string
+		want string
+	}{
+		{name: "double quoted", env: `"/srv/ollama/models"`, want: "/srv/ollama/models"},
+		{name: "single quoted", env: `'/srv/ollama/models'`, want: "/srv/ollama/models"},
+		{name: "quoted with internal spaces", env: `  "/srv/my models/ollama"  `, want: "/srv/my models/ollama"},
+		{name: "quoted empty falls back to home", env: `""`, want: defaultDir},
+		{name: "single quoted empty falls back to home", env: `''`, want: defaultDir},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("OLLAMA_MODELS", tc.env)
+			got, err := OllamaModelsDir()
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }
 
 func TestValidateGGUFFileExtensionless(t *testing.T) {

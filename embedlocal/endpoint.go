@@ -399,7 +399,8 @@ func startupError(path string, cause error, current bool) error {
 	return errors.Join(fmt.Errorf("%w:\n%s", failure, strings.TrimSpace(string(tail))), err)
 }
 
-// Old text servers retain their existing contract; faces require capability discovery.
+// Old text servers retain their existing contract when no default model is
+// requested; faces and default-model checks require capability discovery.
 func modelEndpoint(ctx context.Context, rec daemon.RuntimeRecord, model, wantDefault string) (string, error) {
 	base := rec.Endpoint().BaseURL() + "/v1"
 	ctx, cancel := context.WithTimeout(ctx, time.Second*5)
@@ -414,7 +415,7 @@ func modelEndpoint(ctx context.Context, rec daemon.RuntimeRecord, model, wantDef
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
-		if model == TextModel {
+		if model == TextModel && wantDefault == "" {
 			return base, nil
 		}
 		return "", &RestartRequiredError{PID: rec.PID}
