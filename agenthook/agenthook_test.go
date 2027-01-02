@@ -1402,7 +1402,7 @@ func TestWriteConfigRefusesLinkSwappedInForRegularConfig(t *testing.T) {
 	}
 	t.Cleanup(func() { writeAtomicFile = original })
 
-	err := writeConfig(path, []byte("new"))
+	err := writeConfig(path, []byte("new"), false)
 
 	require.Error(err)
 	data, err := os.ReadFile(other)

@@ -135,15 +135,20 @@
 - Antigravity CLI Check inspects the selected user or workspace hooks file
   without launching the CLI. Match and count only commands owned by the
   marker, and respect the enabled setting of each group containing them.
-- JSON and YAML writes must preserve symlinked config paths and existing file
-  mode bits. `writeConfig` resolves a symlinked path only to create the
-  target's directory, then writes through the original path with
-  `atomicfile.WriteFile(..., WithFollowLink())` so a link retargeted before
-  commit is refused rather than writing the stale destination. Pass
+- JSON and YAML writes must preserve symlinked config paths, existing file
+  mode bits, and (via `atomicfile.WithPreserveOwner()` and owner-preserving
+  directory creation under root) Unix ownership on configs, sidecars, and
+  newly created parent directories. `writeConfig` resolves a symlinked path
+  only to create the target's directory, then writes through the original path
+  with `atomicfile.WriteFile(..., WithFollowLink())` so a link retargeted
+  before commit is refused rather than writing the stale destination. Pass
   `WithFollowLink` only when the first `Lstat` saw a symlink; a config that
   was a regular file or absent keeps atomicfile's default, which refuses a
-  link swapped in before the write. Callers must serialize mutations that
-  target the same config path.
+  link swapped in before the write. `InstallOptions.AllowInPlaceOnBusy` opts
+  into overwriting an existing regular config file in place only when atomic
+  replacement fails unpublished with `EBUSY` (such as a single-file container
+  bind mount). Callers must serialize mutations that target the same config
+  path.
 - When a config write returns an error wrapping `atomicfile.ErrPublished`,
   `Install` and `Uninstall` return the populated `Result` with that error so
   callers know the planned mutation became visible.

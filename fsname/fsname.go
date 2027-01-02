@@ -5,8 +5,16 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"unicode"
 
 	"github.com/spf13/pathologize"
+)
+
+const (
+	maxNameBytes = 255
+	// maxShortExt bounds the cleaned extension (including the leading dot)
+	// preserved when Clean truncates an overlong name to maxNameBytes.
+	maxShortExt = 16
 )
 
 // ErrNotPortable reports a name that is not safe to use on every modern
@@ -34,9 +42,49 @@ func Check(name string) error {
 }
 
 // Clean returns a portable version of a single name. It never returns an
-// empty name. See pathologize.Clean for the rewriting rules.
+// empty name. When truncating a name longer than 255 bytes, Clean preserves a
+// short trailing extension (up to 16 bytes including the leading dot, such as
+// ".pdf") while shortening the stem on a UTF-8 rune boundary. See
+// pathologize.Clean for the remaining rewriting rules.
 func Clean(name string) string {
-	return pathologize.Clean(name)
+	cleaned := pathologize.Clean(name)
+	if cleaned == name {
+		return cleaned
+	}
+	stem, ext, ok := splitShortExtension(name)
+	if !ok {
+		return cleaned
+	}
+	maxStem := maxNameBytes - len(ext)
+	fullStem := pathologize.Clean(stem)
+	if len(fullStem) <= maxStem && strings.HasSuffix(cleaned, ext) {
+		return cleaned
+	}
+	shortStem := (pathologize.Cleaner{MaxLength: maxStem}).Clean(stem)
+	return pathologize.Clean(shortStem + ext)
+}
+
+// splitShortExtension splits name into stem and a cleaned short extension
+// (such as ".pdf") when name has a non-empty stem before its last dot and the
+// cleaned extension is 2..maxShortExt bytes without whitespace.
+func splitShortExtension(name string) (stem, ext string, ok bool) {
+	trimmed := strings.TrimRightFunc(name, func(r rune) bool {
+		return r == '.' || unicode.IsSpace(r)
+	})
+	dot := strings.LastIndexByte(trimmed, '.')
+	if dot <= 0 {
+		return "", "", false
+	}
+	rawExt := trimmed[dot:]
+	cleanExt := pathologize.Clean("x" + rawExt)
+	if !strings.HasPrefix(cleanExt, "x.") {
+		return "", "", false
+	}
+	ext = cleanExt[1:]
+	if len(ext) < 2 || len(ext) > maxShortExt || strings.ContainsFunc(ext, unicode.IsSpace) {
+		return "", "", false
+	}
+	return trimmed[:dot], ext, true
 }
 
 // Join cleans every element of parts, which may themselves contain "/" or

@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -87,6 +88,58 @@ func TestCleanKeepsDefusedConsoleNameWithinLengthLimit(t *testing.T) {
 
 	assert.LessOrEqual(t, len(got), 255)
 	assert.NoError(t, Check(got))
+}
+
+func TestCleanPreservesShortExtensionOnLongNames(t *testing.T) {
+	tests := []struct {
+		name    string
+		in      string
+		wantExt string
+	}{
+		{
+			name:    "multibyte Chinese stem with pdf extension",
+			in:      strings.Repeat("漢", 90) + ".pdf",
+			wantExt: ".pdf",
+		},
+		{
+			name:    "ASCII stem just over limit with pdf extension",
+			in:      strings.Repeat("a", 252) + ".pdf",
+			wantExt: ".pdf",
+		},
+		{
+			name:    "ASCII stem with tar.gz keeps last short extension",
+			in:      strings.Repeat("a", 260) + ".tar.gz",
+			wantExt: ".gz",
+		},
+		{
+			name:    "extension longer than 16 bytes falls back to plain truncation",
+			in:      strings.Repeat("a", 250) + "." + strings.Repeat("b", 20),
+			wantExt: "",
+		},
+		{
+			name:    "dirty extension is still cleaned within limit",
+			in:      strings.Repeat("a", 260) + ".p:d?f",
+			wantExt: "",
+		},
+		{
+			name:    "leading dot long hidden name stays valid",
+			in:      "." + strings.Repeat("a", 260),
+			wantExt: "",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := Clean(tt.in)
+
+			require.NoError(t, Check(got))
+			assert.LessOrEqual(t, len(got), 255)
+			assert.True(t, utf8.ValidString(got))
+			assert.Equal(t, got, Clean(got), "Clean must be idempotent")
+			if tt.wantExt != "" {
+				assert.True(t, strings.HasSuffix(got, tt.wantExt), "expected %q to keep extension %q", got, tt.wantExt)
+			}
+		})
+	}
 }
 
 func TestJoin(t *testing.T) {

@@ -73,7 +73,14 @@ callers responsible for their own file formats and higher-level policy.
   leaves the empty private file in place and says so in the error, because
   another user could swap the entry between the check and the removal.
 - Platforms that cannot validate private files refuse in `CreatePrivateFile`
-  before creating anything, since every create would fail validation.
+  before creating anything, since every create would fail validation. On Linux
+  and macOS, `CreatePrivateFile` pins the uncleaned parent directory handle
+  (`O_PATH` on Linux, `O_SEARCH` on macOS so `0300` write+search folders keep
+  working), checks its filesystem (`fsname.RemoteFile`, plus Linux `AAFS_MAGIC`)
+  before creating any file (preserving `fs.ErrExist` for pre-existing entries),
+  and creates the target through that same pinned handle via
+  `openat(O_CREAT|O_EXCL|O_NOFOLLOW)` so network and FUSE folders fail without
+  leaving empty files behind.
 - `OpenSecretFile(path)` is a separate read-only policy: current euid
   0400/0600 or root-owned without group/other write, trusted ancestor/link
   traversal, same opened regular handle, no repair. Linux ACL/filesystem checks

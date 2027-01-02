@@ -400,5 +400,7 @@ func (o *ownership) record(hashes []string) []byte {
 
 // write replaces the sidecar contents from with to, deleting it for nil.
 func (s ownershipState) write(from, to []byte) error {
-	return ownstore.Write(s.path, "agent hook", from, to, writeConfig)
+	return ownstore.Write(s.path, "agent hook", from, to, func(path string, data []byte) error {
+		return writeConfig(path, data, false)
+	})
 }

@@ -26,7 +26,9 @@ FUSE versus local kernel), not whether a path is portable.
   `filepath.IsLocal`.
 - The rules come from `github.com/spf13/pathologize`. Names it misses
   (`CONIN$`, `CONOUT$`) are added here; remove an addition once pathologize
-  covers it instead of keeping both.
+  covers it instead of keeping both. When truncating a name over 255 bytes,
+  `Clean` preserves a short extension (up to 16 bytes including the leading
+  dot) so attachment types such as `.pdf` are not lost.
 - `Join` output must always satisfy `filepath.IsLocal`.
 - `CheckPath` rejects Windows path forms that read differently from how they
   resolve: the device namespace (`\\.\`, `\??\`), drive-relative (`C:x`) and

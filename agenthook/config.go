@@ -3,6 +3,7 @@ package agenthook
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/kit/internal/configfile"
 	"go.kenn.io/kit/pathresolve"
 )
 
@@ -68,6 +70,11 @@ type InstallOptions struct {
 	// directory, quoting, or, in a Windows command, case and extension. It applies to install, check, and
 	// uninstall. Script profiles ignore this option.
 	AdoptMatchingArguments bool
+	// AllowInPlaceOnBusy falls back to overwriting an existing regular config
+	// file in place when atomic replacement fails with EBUSY (for example, on
+	// a single-file container bind mount). By default atomic replacement fails
+	// closed.
+	AllowInPlaceOnBusy bool
 }
 
 // Result reports the planned or completed config mutation. Data contains the
@@ -186,9 +193,14 @@ func Install(agent Agent, opts InstallOptions) (Result, error) {
 		published = err
 	}
 	if result.Changed {
-		if err := writeConfig(result.ConfigPath, result.Data); err != nil {
+		if err := writeConfig(result.ConfigPath, result.Data, opts.AllowInPlaceOnBusy); err != nil {
 			if errors.Is(err, atomicfile.ErrPublished) {
 				return result, err
+			}
+			if errors.Is(err, configfile.ErrUncertainState) {
+				// File contents on disk are uncertain; keep the interim
+				// sidecar covering both old and new entries.
+				return Result{}, err
 			}
 			// Config was not published; roll back the interim sidecar so
 			// unwritten new entries are not left marked as owned.
@@ -274,10 +286,13 @@ func Uninstall(agent Agent, opts InstallOptions) (Result, error) {
 				}
 				return Result{}, rmErr
 			}
-		} else if err := writeConfig(result.ConfigPath, result.Data); err != nil {
+		} else if err := writeConfig(result.ConfigPath, result.Data, opts.AllowInPlaceOnBusy); err != nil {
 			if errors.Is(err, atomicfile.ErrPublished) {
 				_ = state.write(state.interim, state.after)
 				return result, err
+			}
+			if errors.Is(err, configfile.ErrUncertainState) {
+				return Result{}, err
 			}
 			if rbErr := state.write(state.interim, state.before); rbErr != nil {
 				return Result{}, errors.Join(err, rbErr)
@@ -408,9 +423,15 @@ func planConfig(
 	}
 }
 
-func writeConfig(path string, data []byte) error {
+func writeConfig(path string, data []byte, allowInPlaceOnBusy bool) error {
 	writePath := path
-	opts := []atomicfile.Option{atomicfile.WithPerm(0o600), atomicfile.WithPreserveMode()}
+	followLink := false
+	var targetInfo fs.FileInfo
+	opts := []atomicfile.Option{
+		atomicfile.WithPerm(0o600),
+		atomicfile.WithPreserveMode(),
+		atomicfile.WithPreserveOwner(),
+	}
 	info, err := os.Lstat(path)
 	switch {
 	case err == nil && info.Mode()&os.ModeSymlink != 0:
@@ -418,19 +439,31 @@ func writeConfig(path string, data []byte) error {
 		// chain again at commit and refuses if it was retargeted. Follow
 		// links only here: a path that was not a link keeps atomicfile's
 		// default, which refuses a link swapped in before the write.
+		followLink = true
 		opts = append(opts, atomicfile.WithFollowLink())
 		writePath, err = pathresolve.EvalSymlinks(path)
 		if err != nil {
 			return fmt.Errorf("resolve agent hook config symlink %s: %w", path, err)
 		}
+		if resolvedInfo, statErr := os.Lstat(writePath); statErr == nil && resolvedInfo.Mode().IsRegular() {
+			targetInfo = resolvedInfo
+		}
+	case err == nil && info.Mode().IsRegular():
+		targetInfo = info
 	case err != nil && !errors.Is(err, os.ErrNotExist):
 		return fmt.Errorf("inspect agent hook config %s: %w", path, err)
 	}
 	dir := filepath.Dir(writePath)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := configfile.MkdirAllPreserveOwner(dir, 0o700); err != nil {
 		return fmt.Errorf("create agent hook config directory %s: %w", dir, err)
 	}
 	if err := writeAtomicFile(path, data, opts...); err != nil {
+		if allowInPlaceOnBusy && configfile.IsReplaceBusyError(err) {
+			if ipErr := configfile.WriteInPlace(path, data, followLink, writePath, targetInfo, nil); ipErr != nil {
+				return fmt.Errorf("replace agent hook config %s in place after EBUSY: %w", path, ipErr)
+			}
+			return nil
+		}
 		return fmt.Errorf("replace agent hook config %s: %w", path, err)
 	}
 	return nil

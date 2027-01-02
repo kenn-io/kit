@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+
+	"golang.org/x/sys/unix"
 )
 
 // ValidatePrivateCurrentUserFile fails closed on Unix platforms where Kit
@@ -32,5 +34,17 @@ func privateFileCreationSupported() error {
 // verifyParentAccessPolicy is unreachable here, since creation fails first,
 // and refuses in case that changes.
 func verifyParentAccessPolicy(*os.File) error {
+	return privateFileCreationSupported()
+}
+
+func openPrivateParentDir(dirPath string) (*os.File, error) {
+	fd, err := unix.Open(dirPath, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), dirPath), nil
+}
+
+func checkPrivateParentFilesystem(*os.File) error {
 	return privateFileCreationSupported()
 }

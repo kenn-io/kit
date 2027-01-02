@@ -5,12 +5,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/kit/internal/configfile"
 	"go.kenn.io/kit/internal/ownership"
 )
 
@@ -121,10 +121,10 @@ func newRecordState(path string, records map[string][]string, name, old, written
 
 func (s recordState) write(from, to []byte, writeFile atomicWriter) error {
 	return ownership.Write(s.path, "agent MCP", from, to, func(path string, data []byte) error {
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		if err := configfile.MkdirAllPreserveOwner(filepath.Dir(path), 0o700); err != nil {
 			return err
 		}
-		return writeFile(path, data, atomicfile.WithPerm(0o600), atomicfile.WithPreserveMode())
+		return writeFile(path, data, atomicfile.WithPerm(0o600), atomicfile.WithPreserveMode(), atomicfile.WithPreserveOwner())
 	})
 }
 

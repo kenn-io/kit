@@ -17,3 +17,11 @@
   alone. Check and PlanInstall never write the sidecar, and applications should
   have version control ignore a workspace config's sidecar. Callers serialize
   mutations of the same config path.
+- Non-credential config writes, sidecars, and newly created parent directories
+  preserve Unix ownership (`atomicfile.WithPreserveOwner()` and
+  `configfile.MkdirAllPreserveOwner`) so privileged runs do not leave
+  root-owned files in user home directories. Literal-credential configs keep
+  `atomicfile.WithPrivate()`. `InstallOptions.AllowInPlaceOnBusy` opts into
+  overwriting an existing regular config file in place only when atomic
+  replacement fails unpublished with `EBUSY`, and still validates private
+  current-user permissions before modifying a literal-credential config.
