@@ -441,6 +441,7 @@ func TestInvalidVectorRetryRecovery(t *testing.T) {
 		cpuStatus  int
 	}{
 		{"CPU recovers NaN", true, 200},
+		{"CPU returns NaN twice", true, 500},
 		{"CPU returns zero twice", false, 200},
 		{"CPU unavailable on resend", false, 503},
 	} {
@@ -464,6 +465,10 @@ func TestInvalidVectorRetryRecovery(t *testing.T) {
 							http.Error(w, "CPU failed", http.StatusServiceUnavailable)
 							return
 						}
+						if tc.cpuStatus == 500 {
+							http.Error(w, "json: unsupported value: NaN", http.StatusInternalServerError)
+							return
+						}
 						if tc.primary500 {
 							_, _ = io.WriteString(w, `{"embeddings":[[0,1]]}`)
 							return
@@ -479,7 +484,7 @@ func TestInvalidVectorRetryRecovery(t *testing.T) {
 			})
 			require.NoError(t, err)
 			got, err := client.Embed(t.Context(), oneText())
-			if tc.primary500 {
+			if tc.primary500 && tc.cpuStatus == 200 {
 				require.NoError(t, err)
 				assert.Equal(t, [][]float32{{0, 1}}, got)
 				return
@@ -487,7 +492,7 @@ func TestInvalidVectorRetryRecovery(t *testing.T) {
 			var api *embedclient.APIError
 			require.ErrorAs(t, err, &api)
 			assert.Equal(t, tc.cpuStatus, api.StatusCode)
-			assert.Equal(t, tc.cpuStatus == 200, api.InputRejected())
+			assert.Equal(t, tc.cpuStatus != 503, api.InputRejected())
 			assert.Equal(t, int32(2), cpuCalls.Load())
 		})
 	}

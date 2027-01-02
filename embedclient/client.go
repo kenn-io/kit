@@ -231,7 +231,7 @@ func (c *Client) postBatch(ctx context.Context, inputs []encoded) ([][]float32, 
 		return c.post(ctx, inputs)
 	}
 	vectors, err := retryCall(ctx, c.retry, len(inputs) > 1, send)
-	if errors.Is(err, ErrInvalidVector) {
+	if ctx.Err() == nil && errors.Is(err, ErrInvalidVector) {
 		if probeErr := c.checkModel(ctx, inputs[0].role, err); probeErr != nil {
 			return nil, probeErr
 		}
