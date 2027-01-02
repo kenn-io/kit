@@ -37,6 +37,7 @@ import (
 	"go.kenn.io/kit/installscript"
 	"go.kenn.io/kit/lint"
 	"go.kenn.io/kit/lint/config"
+	"go.kenn.io/kit/lint/scriptpins"
 	"go.kenn.io/kit/lint/sqlcheck"
 )
 
@@ -121,7 +122,7 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		}
 	case "script-pins":
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-		n, err := runScriptPins(ctx, args[1:], stdout)
+		n, err := runScriptCheck(ctx, args[0], args[1:], stdout, scriptpins.Scan, scriptpins.Finding.Message)
 		stop()
 		if err != nil {
 			fmt.Fprintf(stderr, "kennlint script-pins: %v\n", err)

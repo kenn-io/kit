@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting the shared Go lint policy (kennlint)"
 description: "Adopt the shared Go lint policy, workflow checks, Markdown frontmatter validation, and repeated runs of changed tests."
-generated: { by: claude-code/claude-opus-5-6, at: "2026-12-31T19:02:12Z" }
+generated: { by: claude-code/claude-opus-5-6, at: "2027-01-02T12:57:29Z" }
 ---
 
 # Adopting the shared Go lint policy (kennlint)
@@ -443,8 +443,13 @@ prefer additive changes and describe the rationale in the pull request.
 
 ## Banning tool versions in scripts
 
-```sh
-go run go.kenn.io/kit/cmd/kennlint@<kit version> script-pins
+Add a mise task, and run it in CI with `mise run script-pins`:
+
+```toml
+[tasks.script-pins]
+description = "Report tool versions written in scripts"
+tools = { "go:go.kenn.io/kit/cmd/kennlint" = "<kit version>" }
+run = "kennlint script-pins"
 ```
 
 A tool version or download checksum written in a script needs its own update
@@ -480,10 +485,10 @@ It reports:
 A bare `version=1.4.2` counts too, except in a Makefile, where it is the version
 of the project itself.
 
-It skips `testdata`, `vendor`, and `node_modules` directories, comments, the
-placeholders `0.0.0` and `1.2.3`, checksums that repeat a pattern, and `sha256:`
-image digests. It does not read `uses:` lines, `with:` values, or `FROM` and
-`ENV` instructions.
+It skips `testdata`, `vendor`, and `node_modules` directories unless you name
+one, or a file in it. It also skips comments, the placeholders `0.0.0` and
+`1.2.3`, checksums that repeat a pattern, and `sha256:` image digests. It does
+not read `uses:` lines, `with:` values, or `FROM` and `ENV` instructions.
 
 To fix a finding, give the tool to a mise task, run `mise lock`, and commit
 `mise.lock`:
@@ -498,6 +503,10 @@ run = "scripts/lab.sh"
 `mise run lab` then puts the locked versions on PATH, and the script calls
 `minikube` by name.
 
+For an `ARG` in a Dockerfile, copy `mise.toml` and `mise.lock` into the image,
+run the task there, and delete the `ARG`. For an `env:` value in a workflow, run
+the task in the step that reads the value, and delete the value.
+
 Some lines hold a version on purpose, such as an old release in a compatibility
 test. Put a comment with a reason at the end of the line, or alone on the line
 above:
@@ -508,6 +517,9 @@ OLD_VERSION=1.4.0
 ```
 
 `package.json` has no comments. Move such a command to a script or a mise task.
+
+`script-pins` exits 2 on a file that it cannot parse, and on a path that names no
+tracked file.
 
 ## Checking GitHub Actions workflows
 
