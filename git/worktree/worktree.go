@@ -842,21 +842,36 @@ func applyPatch(ctx context.Context, repoPath, patch string, checkOnly bool) err
 	}
 	// Repository whitespace settings must not rewrite captured content.
 	args := []string{"apply", "--whitespace=nowarn"}
-	runCtx := ctx
 	if checkOnly {
 		args = append(args, "--check")
+	}
+	args = append(args, "--binary", "-")
+	var stderr []byte
+	var runCtx context.Context
+	if checkOnly {
+		runCtx = ctx
+		_, stderr, err = runner.Run(ctx, root, strings.NewReader(patch), args...)
 	} else {
+		// Prepare the git apply environment (including any safe.directory
+		// reads) under the caller's context, and detach from cancellation only
+		// after all pre-apply config probes succeed so git apply never starts
+		// on a canceled context.
+		prepared := runner.Command(ctx, root, args...)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		// Let git apply finish once started so cancellation does not leave a
-		// partially applied patch in the working tree.
 		var cancel context.CancelFunc
 		runCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), patchApplyTimeout)
 		defer cancel()
+		// prepared.Env already contains the stripped environment, config
+		// overrides, and forwarded safe.directory entries; disabling forwarding
+		// ensures no further config probes run before git apply starts.
+		applyRunner := gitcmd.Runner{
+			Env:                         prepared.Env,
+			DisableSafeDirectoryForward: true,
+		}
+		_, stderr, err = applyRunner.Run(runCtx, root, strings.NewReader(patch), args...)
 	}
-	args = append(args, "--binary", "-")
-	_, stderr, err := runner.Run(runCtx, root, strings.NewReader(patch), args...)
 	if err == nil {
 		return nil
 	}
@@ -913,6 +928,8 @@ func forwardUserConfig(ctx context.Context, runner gitcmd.Runner, dir, valueType
 		// The repository's own setting, or the caller's, comes first.
 		if _, err := runner.Output(ctx, dir, "config", "--get", key); err == nil {
 			continue
+		} else if ctx.Err() != nil {
+			return runner, ctx.Err()
 		}
 		out, err := user.Output(ctx, dir, "config", "--type="+valueType, "--get", key)
 		if gitcmd.IsExitCode(err, 1) {

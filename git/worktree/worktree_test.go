@@ -73,10 +73,14 @@ func TestMain(m *testing.M) {
 }
 
 func runApplyGateWrapper(addr, realGit string, args []string) int {
-	if slices.Contains(args, "apply") {
+	gateAll := os.Getenv("KIT_TEST_APPLY_GATE_ALL") == "1"
+	if gateAll || slices.Contains(args, "apply") {
 		conn, err := (&net.Dialer{}).DialContext(context.Background(), "tcp", addr)
 		if err != nil {
 			return 2
+		}
+		if gateAll {
+			_, _ = io.WriteString(conn, strings.Join(args, " ")+"\n")
 		}
 		_, _ = io.Copy(io.Discard, conn)
 		_ = conn.Close()

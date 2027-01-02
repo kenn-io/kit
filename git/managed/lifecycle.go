@@ -675,11 +675,11 @@ func RemoveWorktreeFromDisk(
 	if statErr == nil && !info.IsDir() {
 		return RemoveWorktreeResult{}, fmt.Errorf("worktree path is not a directory: %s", path)
 	}
-	var registeredBranch string
+	var registeredPath, registeredBranch string
 	if pathExists {
-		_, registeredBranch, err = verifyRemovalTarget(ctx, root, path, branch)
+		registeredPath, registeredBranch, err = verifyRemovalTarget(ctx, root, path, branch)
 	} else {
-		_, registeredBranch, err = verifyRegisteredRemovalTarget(ctx, root, path, branch)
+		registeredPath, registeredBranch, err = verifyRegisteredRemovalTarget(ctx, root, path, branch)
 	}
 	if err != nil {
 		return RemoveWorktreeResult{}, err
@@ -703,12 +703,17 @@ func RemoveWorktreeFromDisk(
 		result.CheckoutRemoved, result.Remaining.Path = true, ""
 	}
 	if hookScript != "" && pathExists {
-		if hookErr := runLifecycleHook(ctx, hookScript, root, path, branch, opts.WorktreeName, opts.HookEnvironmentPrefix); hookErr != nil {
+		hookPath := registeredHookPath(path, registeredPath)
+		hookBranch := branch
+		if registeredBranch != "" {
+			hookBranch = registeredBranch
+		}
+		if hookErr := runLifecycleHook(ctx, hookScript, root, hookPath, hookBranch, opts.WorktreeName, opts.HookEnvironmentPrefix); hookErr != nil {
 			return result, hookErr
 		}
 		result.HookRan, result.HookScript = true, hookScript
 	}
-	var registeredPath, verifiedBranch string
+	var verifiedBranch string
 	recheckBranch := branch
 	if registeredBranch != "" {
 		recheckBranch = registeredBranch
@@ -1405,6 +1410,27 @@ func classifyWorktreeGitError(out []byte, err error) error {
 		return fmt.Errorf("%w: %w: %s", ErrWorktreeDestinationExists, err, detail)
 	}
 	return fmt.Errorf("git: %w: %s", err, detail)
+}
+
+// registeredHookPath returns Git's registered path spelling when it matches
+// callerPath up to Unicode normalization, preserving Windows native paths and
+// caller-supplied symlink prefixes (such as /var on macOS).
+func registeredHookPath(callerPath, registeredPath string) string {
+	nativeReg := filepath.FromSlash(registeredPath)
+	if nativeReg == "" || nativeReg == callerPath {
+		return callerPath
+	}
+	if norm.NFC.String(callerPath) == norm.NFC.String(nativeReg) {
+		return nativeReg
+	}
+	if runtime.GOOS != "windows" {
+		canonCaller := canonicalizePath(callerPath)
+		canonReg := canonicalizePath(nativeReg)
+		if canonCaller != canonReg && norm.NFC.String(canonCaller) == norm.NFC.String(canonReg) {
+			return nativeReg
+		}
+	}
+	return callerPath
 }
 
 // runLifecycleHook executes a hook script in the worktree directory with the

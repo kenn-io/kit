@@ -924,6 +924,65 @@ func TestRemoveWorktreeMatchesPrecomposedBranchName(t *testing.T) {
 	assert.False(t, branchExistsInRepo(t, repo, nfcBranch))
 }
 
+func TestTeardownHookReceivesRegisteredUnicodePathAndBranch(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX hook script")
+	}
+	repo := initLifecycleRepo(t)
+	lifecycleGit(t, repo, "config", "core.precomposeunicode", "true")
+
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	nfcPath := filepath.Join(base, "cr\u00e8me")
+	nfdPath := filepath.Join(base, "cre\u0300me")
+	nfcBranch := "fix/cr\u00e8me"
+	nfdBranch := "fix/cre\u0300me"
+
+	setupOut := filepath.Join(t.TempDir(), "setup.out")
+	teardownOut := filepath.Join(t.TempDir(), "teardown.out")
+	setupScript := filepath.Join(repo, "setup.sh")
+	teardownScript := filepath.Join(repo, "teardown.sh")
+	data, err := os.ReadFile(writeHookScript(t, t.TempDir(), setupOut, 0))
+	require.NoError(t, err)
+	require.NoError(t, writeExecutableFixtureFile(setupScript, data))
+	data, err = os.ReadFile(writeHookScript(t, t.TempDir(), teardownOut, 0))
+	require.NoError(t, err)
+	require.NoError(t, writeExecutableFixtureFile(teardownScript, data))
+
+	_, err = CreateWorktreeOnDisk(t.Context(), CreateWorktreeOptions{
+		ProjectRoot: repo,
+		Path:        nfcPath,
+		Branch:      nfcBranch,
+		SetupScript: "setup.sh",
+	})
+	require.NoError(t, err)
+
+	// On filesystems where NFC and NFD paths alias (macOS APFS/HFS+), pass the
+	// NFD path as well as the NFD branch; on byte-exact filesystems, pass the
+	// registered path with the NFD branch and assert registeredHookPath directly.
+	removePath := nfcPath
+	if _, statErr := os.Stat(nfdPath); statErr == nil {
+		removePath = nfdPath
+	}
+	assert.Equal(t, nfcPath, registeredHookPath(nfdPath, nfcPath))
+
+	_, err = RemoveWorktreeFromDisk(t.Context(), RemoveWorktreeOptions{
+		ProjectRoot:    repo,
+		Path:           removePath,
+		Branch:         nfdBranch,
+		RemoveBranch:   true,
+		TeardownScript: "teardown.sh",
+	})
+	require.NoError(t, err)
+
+	setupRecorded, err := os.ReadFile(setupOut)
+	require.NoError(t, err)
+	teardownRecorded, err := os.ReadFile(teardownOut)
+	require.NoError(t, err)
+	assert.Equal(t, string(setupRecorded), string(teardownRecorded))
+}
+
 func TestRemoveWorktreeRefusesDistinctNFDBranchWithPrecompose(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		t.Skip("macOS Git precomposes branch names so distinct NFC and NFD refs cannot coexist")
