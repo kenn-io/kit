@@ -1,10 +1,13 @@
 package agenthook
 
 import (
+	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestAdoptionExecutableCase(t *testing.T) {
@@ -70,4 +73,34 @@ func TestWindowsShellTextParsesNatively(t *testing.T) {
 	owner := &ownership{marker: "marker", matchArgs: true}
 	owner.adopt("event", "", shellText(`D:\new\tool marker`))
 	assert.True(t, owner.previouslyOwned("event", "", shellText(`C:\old\Tool.EXE marker`), nil, nil))
+}
+
+func TestHermesHookInstallPreservesEmojiAndFlowValues(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	original := "hype: \"ship it 🔥 🚀\"\nflags: {draft}\nq: [1:30, off]\n"
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+
+	opts := InstallOptions{
+		ConfigPath: path,
+		Command:    "/opt/tool hook-marker",
+		Marker:     "hook-marker",
+		Hooks:      []Hook{{Event: EventSessionStart}},
+	}
+	res, err := Install(AgentHermes, opts)
+	require.NoError(t, err)
+	assert.True(t, res.Changed)
+
+	text := string(res.Data)
+	assert.Contains(t, text, "hype: \"ship it 🔥 🚀\"\n")
+	assert.NotContains(t, text, `\U0001F525`)
+	assert.NotContains(t, text, `\U0001F680`)
+	assert.Contains(t, text, "flags: {draft: null}\n")
+	assert.Contains(t, text, "q: [1:30, off]\n")
+
+	again, err := Install(AgentHermes, opts)
+	require.NoError(t, err)
+	assert.False(t, again.Changed)
+	assert.Equal(t, text, string(again.Data))
 }

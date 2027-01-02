@@ -3,10 +3,13 @@ package agentmcp
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"go.kenn.io/kit/internal/yamlio"
 )
 
 func editYAML(original []byte, name string, entry, existing map[string]any) ([]byte, error) {
@@ -20,7 +23,7 @@ func editYAML(original []byte, name string, entry, existing map[string]any) ([]b
 			return nil, err
 		}
 		quoteYAML11(&section)
-		data, err := yaml.Marshal(&section)
+		data, err := yamlio.Encode(&section, 2)
 		if err != nil {
 			return nil, err
 		}
@@ -54,6 +57,9 @@ func editYAML(original []byte, name string, entry, existing map[string]any) ([]b
 		return nil, errors.New("mcp_servers must be a direct YAML mapping")
 	}
 	target := yamlMappingValue(servers, name)
+	if hasExternalAlias(root, target) {
+		return nil, fmt.Errorf("mcp_servers.%s is referenced by a YAML alias", name)
+	}
 	var replacement yaml.Node
 	if err := replacement.Encode(entry); err != nil {
 		return nil, err
@@ -64,16 +70,41 @@ func editYAML(original []byte, name string, entry, existing map[string]any) ([]b
 	replacement.HeadComment = strings.Join(yamlComments(target), "\n")
 	replacement.Anchor = target.Anchor
 	*target = replacement
-	var out bytes.Buffer
-	encoder := yaml.NewEncoder(&out)
-	encoder.SetIndent(2)
-	if err := encoder.Encode(&doc); err != nil {
-		return nil, err
+	return yamlio.Encode(&doc, 2)
+}
+
+func hasExternalAlias(root, target *yaml.Node) bool {
+	if target == nil || target.Kind == 0 {
+		return false
 	}
-	if err := encoder.Close(); err != nil {
-		return nil, err
+	owned := map[*yaml.Node]bool{}
+	collectYAMLSubtree(target, owned)
+	return containsAliasOutside(root, target, owned)
+}
+
+func collectYAMLSubtree(node *yaml.Node, seen map[*yaml.Node]bool) {
+	if node == nil || seen[node] {
+		return
 	}
-	return out.Bytes(), nil
+	seen[node] = true
+	for _, child := range node.Content {
+		collectYAMLSubtree(child, seen)
+	}
+}
+
+func containsAliasOutside(node, skip *yaml.Node, targets map[*yaml.Node]bool) bool {
+	if node == nil || node == skip {
+		return false
+	}
+	if node.Kind == yaml.AliasNode {
+		return targets[node.Alias]
+	}
+	for _, child := range node.Content {
+		if containsAliasOutside(child, skip, targets) {
+			return true
+		}
+	}
+	return false
 }
 
 // quoteYAML11 quotes the strings = and <<, which have a special meaning in the

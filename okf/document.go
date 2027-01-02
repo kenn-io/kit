@@ -10,6 +10,8 @@ import (
 	"io"
 
 	"gopkg.in/yaml.v3"
+
+	"go.kenn.io/kit/internal/yamlio"
 )
 
 // ErrNoFrontmatter means the first line is not an opening delimiter.
@@ -188,14 +190,9 @@ func joinComments(first, second string) string {
 // Marshal writes the metadata with the original delimiter line ending and
 // appends Body verbatim.
 func (d *Document) Marshal() ([]byte, error) {
-	var header bytes.Buffer
-	enc := yaml.NewEncoder(&header)
-	enc.SetIndent(2)
-	if err := enc.Encode(&d.Metadata); err != nil {
+	header, err := yamlio.Encode(&d.Metadata, 2)
+	if err != nil {
 		return nil, fmt.Errorf("encoding frontmatter: %w", err)
-	}
-	if err := enc.Close(); err != nil {
-		return nil, err
 	}
 	newline := d.newline
 	if newline == "" {
@@ -206,7 +203,7 @@ func (d *Document) Marshal() ([]byte, error) {
 		result = append(result, utf8BOM...)
 	}
 	result = append(result, "---"+newline...)
-	result = append(result, bytes.ReplaceAll(header.Bytes(), []byte("\n"), []byte(newline))...)
+	result = append(result, bytes.ReplaceAll(header, []byte("\n"), []byte(newline))...)
 	result = append(result, "---"+newline...)
 	result = append(result, d.Body...)
 	if _, err := Parse(result); err != nil {

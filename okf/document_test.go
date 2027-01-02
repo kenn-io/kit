@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -69,4 +70,31 @@ func TestMarshalKeepsCommentsAndByteOrderMark(t *testing.T) {
 		doc, err = okf.Parse(data)
 		require.NoError(t, err)
 	}
+}
+
+func TestMarshalPreservesEmojiEmptyFlowValuesAndTimes(t *testing.T) {
+	const page = "---\ntitle: Launch 🚀\nstatus: draft\nflags: {draft}\nschedule: [1:30, 2026-01-02T03:04:05Z]\n---\n# Body\n"
+	doc, err := okf.Parse([]byte(page))
+	require.NoError(t, err)
+
+	doc.Field("status").Value = "published"
+	data, err := doc.Marshal()
+	require.NoError(t, err)
+	text := string(data)
+
+	assert.Contains(t, text, "title: Launch 🚀\n")
+	assert.NotContains(t, text, `\U0001F680`)
+	assert.Contains(t, text, "flags: {draft: null}\n")
+	assert.Contains(t, text, "schedule: [1:30, 2026-01-02T03:04:05Z]\n")
+
+	reparsed, err := okf.Parse(data)
+	require.NoError(t, err)
+	assert.Equal(t, "Launch 🚀", reparsed.Field("title").Value)
+	assert.Equal(t, "published", reparsed.Field("status").Value)
+	assert.Equal(t, "!!null", reparsed.Field("flags", "draft").ShortTag())
+	var schedule []any
+	require.NoError(t, reparsed.Field("schedule").Decode(&schedule))
+	require.Len(t, schedule, 2)
+	assert.Equal(t, "1:30", schedule[0])
+	assert.Equal(t, time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC), schedule[1])
 }
