@@ -228,3 +228,86 @@ func TestBadCodexConfigNamesLine(t *testing.T) {
 		assert.Equal(t, input, string(data))
 	}
 }
+
+func TestHermesYAMLPreservesEmojiAndFlowValues(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	original := []byte("hype: \"ship it 🔥 🚀\"\nflags: {draft}\nq: [1:30, off]\n")
+	require.NoError(t, os.WriteFile(path, original, 0o600))
+
+	result, err := agentmcp.Install(agentmcp.AgentHermes, agentmcp.InstallOptions{
+		ConfigPath: path,
+		Name:       "example",
+		Server:     agentmcp.Server{Command: "example"},
+	})
+	require.NoError(t, err)
+	text := string(result.Data)
+	assert.Contains(t, text, "hype: \"ship it 🔥 🚀\"\n")
+	assert.NotContains(t, text, `\U0001F525`)
+	assert.NotContains(t, text, `\U0001F680`)
+	assert.Contains(t, text, "flags: {draft: null}\n")
+	assert.Contains(t, text, "q: [1:30, off]\n")
+
+	decoded := decodeConfig(t, agentmcp.AgentHermes, result.Data)
+	flags, ok := decoded["flags"].(map[string]any)
+	require.True(t, ok)
+	assert.Nil(t, flags["draft"])
+}
+
+func TestHermesYAMLRefusesReplacingAliasedServer(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		yaml string
+	}{
+		{
+			name: "sibling server alias",
+			yaml: "mcp_servers:\n  kata: &k\n    command: old\n  other: *k\n",
+		},
+		{
+			name: "nested anchor alias",
+			yaml: "mcp_servers:\n  kata:\n    command: old\n    env: &e\n      MODE: test\n  other:\n    command: other\n    env: *e\n",
+		},
+		{
+			name: "merge key alias",
+			yaml: "mcp_servers:\n  kata: &k\n    command: old\n  other:\n    <<: *k\n    args: [\"--extra\"]\n",
+		},
+		{
+			name: "top-level alias outside mcp_servers",
+			yaml: "mcp_servers:\n  kata: &k\n    command: old\nbackup: *k\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			require.NoError(t, os.WriteFile(path, []byte(tc.yaml), 0o600))
+
+			_, err := agentmcp.Install(agentmcp.AgentHermes, agentmcp.InstallOptions{
+				ConfigPath:     path,
+				Name:           "kata",
+				ReplaceForeign: true,
+				Server:         agentmcp.Server{Command: "new"},
+			})
+			require.ErrorContains(t, err, "YAML alias")
+
+			onDisk, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, tc.yaml, string(onDisk))
+		})
+	}
+
+	t.Run("unreferenced anchor and alias target still work", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		original := "defaults: &shared\n  command: shared\nmcp_servers:\n  kata: *shared\n  other: *shared\n  unused: &u\n    command: old\n"
+		require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+
+		res, err := agentmcp.Install(agentmcp.AgentHermes, agentmcp.InstallOptions{
+			ConfigPath:     path,
+			Name:           "kata",
+			ReplaceForeign: true,
+			Server:         agentmcp.Server{Command: "new"},
+		})
+		require.NoError(t, err)
+		decoded := decodeConfig(t, agentmcp.AgentHermes, res.Data)
+		servers := decoded["mcp_servers"].(map[string]any)
+		assert.Equal(t, map[string]any{"command": "new"}, servers["kata"])
+		assert.Equal(t, map[string]any{"command": "shared"}, servers["other"])
+	})
+}

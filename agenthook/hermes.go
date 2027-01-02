@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"go.kenn.io/kit/internal/yamlio"
 )
 
 type hermesHook struct {
@@ -96,7 +98,7 @@ func planHermesConfig(
 	if err != nil {
 		return nil, false, err
 	}
-	before, err := yaml.Marshal(document)
+	before, err := yamlio.Encode(document, 0)
 	if err != nil {
 		return nil, false, fmt.Errorf("encode existing Hermes config %s: %w", path, err)
 	}
@@ -143,7 +145,7 @@ func planHermesConfig(
 			}
 		}
 	}
-	after, err := yaml.Marshal(document)
+	after, err := yamlio.Encode(document, 0)
 	if err != nil {
 		return nil, false, fmt.Errorf("encode Hermes config %s: %w", path, err)
 	}
