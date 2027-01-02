@@ -14,6 +14,18 @@ import (
 )
 
 func claudeProfile() profileSpec {
+	return claudeProfileForOS(runtime.GOOS)
+}
+
+func claudeProfileForOS(goos string) profileSpec {
+	shellTool := ToolBash
+	if goos == "windows" {
+		// On Windows, Claude Code runs shell commands through its PowerShell
+		// tool when Git Bash is unavailable and by default for claude.ai and
+		// Console accounts:
+		// https://code.claude.com/docs/en/hooks#matcher-patterns
+		shellTool = "Bash|PowerShell"
+	}
 	spec := newProfileSpec(
 		Profile{
 			Agent: AgentClaude, DisplayName: "Claude Code",
@@ -25,9 +37,13 @@ func claudeProfile() profileSpec {
 			},
 		},
 		formatNestedJSON,
-		"Bash",
+		shellTool,
 		func() (string, error) { return userDotDir(".claude") },
 	)
+	if goos == "windows" {
+		spec.formerShellTool = ToolBash
+	}
+	spec.shellToolNames = []string{ToolBash, "PowerShell"}
 	// Claude defines the package's public response vocabulary:
 	// https://code.claude.com/docs/en/hooks#json-output
 	spec.responseFormat = responseClaude

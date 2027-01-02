@@ -105,7 +105,8 @@
   and top-level config. A marker command that declares no other manager is
   owned when its fingerprint (native event, matcher and command text) is
   recorded for the marker in the `.<config name>.agenthook` sidecar beside the
-  config or, with no record, is identical to the current registration;
+  config or, with no record, is identical to the current registration (or its
+  earlier narrower matcher, such as `Bash` on Windows Claude Code);
   `ReplaceForeign` owns every marker command. Any other is foreign: install
   writes nothing and returns `ErrForeignHook`, uninstall removes only owned
   commands and returns it, and Check reports `foreign`. Install records the

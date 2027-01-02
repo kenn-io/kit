@@ -206,9 +206,11 @@ func Install(agent Agent, opts InstallOptions) (Result, error) {
 
 // PlanUninstall computes removal of the marker commands the application
 // recorded writing without writing the config file; with no record, of those
-// identical to the registration Executable or Command describes; with
-// ReplaceForeign, of all of them. Other marker commands stay and are returned
-// in Result.Foreign with ErrForeignHook. A missing config is a no-op.
+// identical to the registration Executable or Command describes (including an
+// earlier narrower matcher for the same hook, such as Bash on Windows Claude
+// Code); with ReplaceForeign, of all of them. Other marker commands stay and
+// are returned in Result.Foreign with ErrForeignHook. A missing config is a
+// no-op.
 func PlanUninstall(agent Agent, opts InstallOptions) (Result, error) {
 	spec, ok := profiles[agent]
 	if !ok {
@@ -347,6 +349,10 @@ func prepareInstall(agent Agent, opts InstallOptions) (profileSpec, string, []na
 			}
 			return profileSpec{}, "", nil, fmt.Errorf("%s hooks do not support matchers", spec.profile.DisplayName)
 		}
+		var formerMatcher string
+		if matcher == ToolBash && spec.formerShellTool != "" {
+			formerMatcher = spec.formerShellTool
+		}
 		matcher = nativeMatcher(spec, matcher)
 		if spec.format == formatHermesYAML && matcher != "" &&
 			hook.Event != EventPreToolUse && hook.Event != EventPostToolUse {
@@ -359,7 +365,7 @@ func prepareInstall(agent Agent, opts InstallOptions) (profileSpec, string, []na
 		seen[key] = struct{}{}
 		nativeHooks = append(nativeHooks, nativeHook{
 			event: hook.Event, name: nativeEventName(spec, hook.Event),
-			matcher: matcher, timeout: timeout, statusMessage: hook.StatusMessage,
+			matcher: matcher, formerMatcher: formerMatcher, timeout: timeout, statusMessage: hook.StatusMessage,
 		})
 	}
 	return spec, path, nativeHooks, nil
@@ -369,6 +375,7 @@ type nativeHook struct {
 	event         Event
 	name          string
 	matcher       string
+	formerMatcher string
 	timeout       int
 	statusMessage string
 }
