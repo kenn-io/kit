@@ -51,7 +51,22 @@ var (
 //
 //	# kennlint:ignore tool-runners: <reason>
 func ScanRunners(name string, src []byte) ([]Finding, error) {
-	return scan(name, src, check{runners, ignoreComment("tool-runners")})
+	return scan(name, src, check{runners, ignoreComment("tool-runners"), miseCommand})
+}
+
+// miseCommand reports whether a key of mise.toml holds commands.
+func miseCommand(key []string) bool {
+	switch key[0] {
+	case "tasks", "hooks":
+		if len(key) == 2 {
+			return true
+		}
+	case "task_templates", "watch_files", "deps":
+	default:
+		return false
+	}
+	// A deeper key, such as tasks.lint.env.run, is not a command.
+	return len(key) <= 3 && slices.Contains([]string{"run", "run_windows", "script", "scripts"}, key[len(key)-1])
 }
 
 // runners returns the ad-hoc runners that the commands in source call.

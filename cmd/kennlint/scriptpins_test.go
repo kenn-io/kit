@@ -51,30 +51,31 @@ func TestScriptPinsScansTrackedFiles(t *testing.T) {
 	assert.Contains(stderr.String(), "kennlint script-pins: .github/workflows/ci.yml:")
 }
 
-func TestScriptChecksReadTheNamedPaths(t *testing.T) {
+func TestScriptPinsReadsTheNamedPaths(t *testing.T) {
+	assert := assert.New(t)
 	isolateFrontmatterGit(t)
 	repo := gittest.NewRepoWithCommit(t)
 	repo.WriteFile(".github/workflows/ci.yml", "env:\n  TOOL: npx tool@1.4.2\n")
 	repo.WriteFile(".github/workflows/vendor/a.sh", "npx tool@1.4.2\n")
+	repo.WriteFile("package.json", `{"scripts": {"lint": "npx tool@1.4.2"}}`)
 	repo.Run("add", ".")
 
-	for _, command := range []string{"script-pins", "tool-runners"} {
-		t.Run(command, func(t *testing.T) {
-			assert := assert.New(t)
-			var stdout, stderr bytes.Buffer
-			t.Chdir(repo.Root)
-			assert.Equal(2, runCLI([]string{command, ".github", "missing"}, &stdout, &stderr))
-			assert.Contains(stderr.String(), command+": no tracked file matches \"missing\"; ")
+	var stdout, stderr bytes.Buffer
+	t.Chdir(repo.Root)
+	assert.Equal(2, runCLI([]string{"script-pins", ".github", "missing"}, &stdout, &stderr))
+	assert.Contains(stderr.String(), "script-pins: no tracked file matches \"missing\"; ")
 
-			t.Chdir(filepath.Join(repo.Root, ".github", "workflows"))
-			assert.Equal(1, runCLI([]string{command}, &stdout, &stderr))
-			assert.Regexp(`^ci\.yml:2:`, stdout.String())
+	assert.Equal(1, runCLI([]string{"script-pins", "package.json"}, &stdout, &stderr))
+	assert.Contains(stdout.String(), "; to keep it, move the command to a script or a mise task, because package.json has no comments\n")
 
-			stdout.Reset()
-			assert.Equal(1, runCLI([]string{command, "../workflows/vendor"}, &stdout, &stderr))
-			assert.Regexp(`^vendor/a\.sh:1:`, stdout.String())
-		})
-	}
+	stdout.Reset()
+	t.Chdir(filepath.Join(repo.Root, ".github", "workflows"))
+	assert.Equal(1, runCLI([]string{"script-pins"}, &stdout, &stderr))
+	assert.Regexp(`^ci\.yml:2:`, stdout.String())
+
+	stdout.Reset()
+	assert.Equal(1, runCLI([]string{"script-pins", "../workflows/vendor"}, &stdout, &stderr))
+	assert.Regexp(`^vendor/a\.sh:1:`, stdout.String())
 }
 
 func TestToolRunnersScansTrackedFiles(t *testing.T) {
@@ -98,12 +99,6 @@ func TestToolRunnersScansTrackedFiles(t *testing.T) {
 	repo.Run("add", ".")
 	assert.Equal(1, runCLI([]string{"tool-runners", "scripts/c.sh"}, &stdout, &stderr))
 	assert.Equal("scripts/c.sh:1:1: uv run --with: one-off Python package; declare it in the project or in the script's inline metadata, and use plain `uv run`; to keep it, add `# kennlint:ignore tool-runners: <reason>`\n", stdout.String())
-
-	repo.WriteFile("package.json", `{"scripts": {"lint": "npx tool"}}`)
-	repo.Run("add", ".")
-	stdout.Reset()
-	assert.Equal(1, runCLI([]string{"tool-runners", "package.json"}, &stdout, &stderr))
-	assert.Contains(stdout.String(), "; to keep it, move the command to a script or a mise task, because package.json has no comments\n")
 
 	repo.WriteFile("package.json", "[]\n")
 	repo.Run("add", ".")

@@ -28,6 +28,8 @@ import (
 
 	"github.com/pelletier/go-toml/v2/unstable"
 	"gopkg.in/yaml.v3"
+
+	"go.kenn.io/kit/lint/internal/yamlnode"
 )
 
 // Finding is one pin. Line and Column are 1-based.
@@ -86,13 +88,15 @@ var (
 	// them; it names a container image, which mise does not install.
 	checksum = regexp.MustCompile(`(?:^|\W)(sha256:)?([0-9a-fA-F]{64})\b`)
 
-	placeholder   = regexp.MustCompile(`(?:^|[^\d.])(?:0\.0\.0|1\.2\.3)(?:[^\d.]|$)`)
+	// 0.0.0-dev is a placeholder too, but 1.2.3-rc.1 is a release.
+	placeholder   = regexp.MustCompile(`(?:^|[^\d.])(?:0\.0\.0(?:[^\d.]|$)|1\.2\.3(?:[^\d.+-]|$))`)
 	pseudoVersion = regexp.MustCompile(`\d{14}-[0-9a-f]{12}`)
 
 	comment     = regexp.MustCompile(`^\s*#`)
 	instruction = regexp.MustCompile(`(?i)^\s*(?:ONBUILD\s+)?(RUN|ARG|FROM)\s`)
 	runFlags    = regexp.MustCompile(`^\s*(?:--\S+\s+)*`)
 	execToken   = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|[\[\],]`)
+	plainWord   = regexp.MustCompile(`^"[\w./@:=+-]+"$`)
 	execEscape  = regexp.MustCompile(`\\.`)
 	heredoc     = regexp.MustCompile(`<<-?\s*["']?(\w+)`)
 	argName     = regexp.MustCompile(`(?:^|\s)(\w+)=`)
@@ -155,18 +159,20 @@ func classify(name string, src []byte) kind {
 // Scan returns the pins in src, in source order. The slash-separated name
 // decides how to read it; other files return no findings.
 func Scan(name string, src []byte) ([]Finding, error) {
-	if classify(name, src) == miseTOML {
+	return scan(name, src, check{
+		find:   pinned,
+		ignore: ignoreComment("script-pins"),
 		// mise.toml is where versions belong. Only check that it parses.
-		_, err := tomlTexts(string(src), miseCommand)
-		return nil, err
-	}
-	return scan(name, src, check{pinned, ignoreComment("script-pins")})
+		mise: func([]string) bool { return false },
+	})
 }
 
 // check is one set of rules.
 type check struct {
 	find   func(source text, file kind) []match
 	ignore *regexp.Regexp
+	// mise reports the keys of mise.toml whose commands the check reads.
+	mise func(key []string) bool
 }
 
 // match is a finding at an offset in the file.
@@ -198,7 +204,7 @@ func scan(name string, src []byte, c check) ([]Finding, error) {
 	case hookTOML:
 		texts, err = tomlTexts(source, func(key []string) bool { return key[len(key)-1] == "entry" })
 	case miseTOML:
-		texts, err = tomlTexts(source, miseCommand)
+		texts, err = tomlTexts(source, c.mise)
 	case none:
 		return nil, nil
 	}
@@ -209,7 +215,7 @@ func scan(name string, src []byte, c check) ([]Finding, error) {
 	starts := lineStarts(source)
 	// continues reports whether the command on line n goes on after it. A
 	// Dockerfile drops comments between continuation lines.
-	continues := func(n int) bool {
+	continues := func(n int, file kind) bool {
 		for n > 0 && comment.MatchString(lines[n]) {
 			n--
 		}
@@ -217,16 +223,17 @@ func scan(name string, src []byte, c check) ([]Finding, error) {
 	}
 	var findings []Finding
 	for _, t := range texts {
+		file := cmp.Or(t.file, file)
 		for _, m := range c.find(t, file) {
 			line, found := slices.BinarySearch(starts, m.at)
 			if !found {
 				line--
 			}
 			start, end := line, line
-			for start > 0 && continues(start-1) {
+			for start > 0 && continues(start-1, file) {
 				start--
 			}
-			for end+1 < len(lines) && continues(end) {
+			for end+1 < len(lines) && continues(end, file) {
 				end++
 			}
 			if !ignored(c.ignore, lines, start, line, end) {
@@ -248,6 +255,8 @@ type text struct {
 	at    []int
 	// name is the length of the NAME= before the value of a variable.
 	name int
+	// file is set when the text is in another language than the file says.
+	file kind
 }
 
 func (t text) slice(from, to int) text {
@@ -307,7 +316,8 @@ func lineStarts(source string) []int {
 }
 
 // yamlTexts returns the values of every key named command, and of every entry
-// in an env mapping, which read NAME= value.
+// in an env mapping, which read NAME= value. Action inputs can have any name,
+// so it does not read with mappings.
 func yamlTexts(source, command string) ([]text, error) {
 	var doc yaml.Node
 	if err := yaml.Unmarshal([]byte(source), &doc); err != nil {
@@ -328,16 +338,25 @@ func yamlTexts(source, command string) ([]text, error) {
 		return decoded(source, pos, node.Value, node.Style&yaml.DoubleQuotedStyle != 0)
 	}
 	var texts []text
-	var walk func(*yaml.Node)
-	walk = func(node *yaml.Node) {
+	var walk func(node *yaml.Node, shell string)
+	walk = func(node *yaml.Node, shell string) {
+		shell = stepShell(node, shell)
 		for i, value := range node.Content {
-			walk(value)
-			if node.Kind != yaml.MappingNode || i%2 == 0 {
+			if node.Kind != yaml.MappingNode {
+				walk(value, shell)
+				continue
+			}
+			if i%2 == 0 {
 				continue
 			}
 			switch key := node.Content[i-1]; {
+			case key.Value == "with":
 			case key.Value == command && value.Kind == yaml.ScalarNode:
-				texts = append(texts, scalar(value))
+				t := scalar(value)
+				if isPowerShell(shell, t) {
+					t.file = powershell
+				}
+				texts = append(texts, t)
 			case key.Value == "env" && value.Kind == yaml.MappingNode:
 				for entry := range slices.Chunk(value.Content, 2) {
 					if entry[1].Kind != yaml.ScalarNode {
@@ -351,22 +370,50 @@ func yamlTexts(source, command string) ([]text, error) {
 						name:  len(name.value) + 2,
 					})
 				}
+			default:
+				walk(value, shell)
 			}
 		}
 	}
-	walk(&doc)
+	walk(&doc, "")
 	return texts, nil
 }
 
+// stepShell returns the shell of the steps in a workflow, job, or step, which
+// inherits one unless it sets its own. Windows runners use PowerShell.
+func stepShell(node *yaml.Node, inherited string) string {
+	defaults := yamlnode.MappingValue(yamlnode.MappingValue(node, "defaults"), "run")
+	for _, shell := range []*yaml.Node{yamlnode.MappingValue(node, "shell"), yamlnode.MappingValue(defaults, "shell")} {
+		if shell != nil && shell.Kind == yaml.ScalarNode {
+			return shell.Value
+		}
+	}
+	if runner := yamlnode.MappingValue(node, "runs-on"); inherited == "" && runner != nil && strings.HasPrefix(runner.Value, "windows") {
+		return "pwsh"
+	}
+	return inherited
+}
+
+// isPowerShell reports the language of a step. A matrix can choose its shell or
+// its runner, so text that is not a shell script also counts as PowerShell.
+func isPowerShell(shell string, step text) bool {
+	if shell == "" || strings.Contains(shell, "${{") {
+		script, _ := parseShell(step)
+		return script == nil
+	}
+	return strings.HasPrefix(shell, "pwsh") || strings.HasPrefix(shell, "powershell")
+}
+
 // dockerTexts returns the RUN instructions of a Dockerfile, with their
-// here-documents, and the ARG instructions that no FROM uses. Renovate reads
-// the others itself.
+// here-documents, and the ARG instructions that no FROM uses. FROM sees only
+// those before the first one. Renovate reads the others itself.
 func dockerTexts(source string) []text {
 	lines := strings.Split(source, "\n")
 	starts := lineStarts(source)
 	file := whole(source)
 	images := map[string]bool{}
-	var args, runs []text
+	stage := false
+	var args, texts []text
 	for i := 0; i < len(lines); i++ {
 		m := instruction.FindStringSubmatchIndex(lines[i])
 		if m == nil {
@@ -391,25 +438,30 @@ func dockerTexts(source string) []text {
 		t = t.slice(m[1], len(t.value))
 		switch name {
 		case "FROM":
+			stage = true
 			for _, name := range reference.FindAllStringSubmatch(t.value, -1) {
 				images[name[1]] = true
 			}
 		case "ARG":
-			args = append(args, t)
+			if stage {
+				texts = append(texts, t)
+			} else {
+				args = append(args, t)
+			}
 		case "RUN":
 			t = t.slice(len(runFlags.FindString(t.value)), len(t.value))
 			t.value = shellForm(t.value)
-			runs = append(runs, t)
+			texts = append(texts, t)
 		}
 	}
 	args = slices.DeleteFunc(args, func(arg text) bool {
 		return slices.ContainsFunc(argName.FindAllStringSubmatch(arg.value, -1), func(name []string) bool { return images[name[1]] })
 	})
-	return append(args, runs...)
+	return append(args, texts...)
 }
 
 // shellForm turns the JSON array of a RUN instruction into a shell command of
-// the same length: "tool" "a b". Other commands are already in that form.
+// the same length: tool "a b". Other commands are already in that form.
 func shellForm(run string) string {
 	if json.Unmarshal([]byte(strings.ReplaceAll(run, "\\\n", "")), new([]string)) != nil {
 		return run
@@ -417,6 +469,9 @@ func shellForm(run string) string {
 	return execToken.ReplaceAllStringFunc(run, func(token string) string {
 		if len(token) == 1 {
 			return " "
+		}
+		if plainWord.MatchString(token) {
+			return " " + token[1:len(token)-1] + " "
 		}
 		return execEscape.ReplaceAllStringFunc(token, func(escape string) string {
 			switch escape {
@@ -480,21 +535,6 @@ func scriptTexts(source string) ([]text, error) {
 		})
 	})
 	return texts, err
-}
-
-// miseCommand reports whether a key of mise.toml holds commands.
-func miseCommand(key []string) bool {
-	switch key[0] {
-	case "tasks", "hooks":
-		if len(key) == 2 {
-			return true
-		}
-	case "task_templates", "watch_files", "deps":
-	default:
-		return false
-	}
-	// A deeper key, such as tasks.lint.env.run, is not a command.
-	return len(key) <= 3 && slices.Contains([]string{"run", "run_windows", "script", "scripts"}, key[len(key)-1])
 }
 
 // tomlTexts returns the strings, also in arrays and inline tables, whose key
@@ -564,6 +604,7 @@ type segment struct{ offset, start int }
 // pinned returns the pins in each command of source, with its continuation
 // lines joined.
 func pinned(source text, file kind) []match {
+	source = withoutComments(source, file)
 	var found []match
 	lines := strings.Split(source.value, "\n")
 	starts := lineStarts(source.value)

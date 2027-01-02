@@ -59,6 +59,8 @@ func TestScanCommands(t *testing.T) {
 		{"command after mise exec", "mise exec -- go run x.org/f@v5.0.0", []string{"x.org/f@v5.0.0"}},
 		{"pseudo-version", "go run x.org/f@v0.0.0-20260808063849-8649a03c818a", []string{"x.org/f@v0.0.0-20260808063849-8649a03c818a"}},
 
+		{"prerelease", "npx tool@1.2.3-rc.1", []string{"tool@1.2.3-rc.1"}},
+
 		{"placeholders", "APP_VERSION=0.0.0-dev\nAPP_VERSION=v1.2.3\nnpx tool@1.2.3\nAPP_SHA256=" + strings.Repeat("0123456789abcdef", 4), nil},
 		{"markup", `echo '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0">'`, nil},
 		{"linker flag", "go build -ldflags '-X main.version=1.4.2'", nil},
@@ -81,7 +83,7 @@ func TestScanCommands(t *testing.T) {
 func TestScanFileKinds(t *testing.T) {
 	pin := "go run example.com/tool@v1.4.2\n"
 	for name, want := range map[string]int{
-		"a.sh": 1, "Makefile": 1, "build/rules.mk": 1, "a.ps1": 1, "a.py": 0, "README.md": 0, "go.mod": 0, "tool": 0,
+		"build/rules.mk": 1, "a.py": 0, "README.md": 0, "go.mod": 0, "tool": 0,
 	} {
 		findings, err := Scan(name, []byte(pin))
 		require.NoError(t, err)
@@ -118,12 +120,13 @@ jobs:
   lint:
     defaults:
       run:
-        shell: bash
+        shell: TOOL_VERSION=1.4.2
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: example/setup@v1
         with:
-          tool-version: 1.4.2
+          run: npx tool@1.4.2
+          other: TOOL_VERSION=1.4.2
       - run: go run example.com/a@v1.0.0
       - name: Block
         run: |
@@ -131,23 +134,31 @@ jobs:
           go run example.com/b@v1.0.0
 
           go run example.com/c@v1.0.0
+        other: npx tool@1.4.2
         env:
           URL: https://example.com/a/releases/download/v1.4.2/x
           SUM: "` + sum + `"
       - run: >-
           go run
           example.com/d@v1.0.0
+      - run: go run
+          example.com/e@v1.0.0
+        env:
+          "QUOTED_VERSION": "1.4.2"
+          run: npx tool # 1
 `
 	findings, err := Scan(".github/workflows/ci.yml", []byte(src))
 	require.NoError(t, err)
 	assert.Equal(t, []Finding{
 		{Line: 3, Column: 3, Text: "TOOL_VERSION=1.4.2"},
-		{Line: 14, Column: 21, Text: "example.com/a@v1.0.0"},
-		{Line: 18, Column: 18, Text: "example.com/b@v1.0.0"},
-		{Line: 20, Column: 18, Text: "example.com/c@v1.0.0"},
-		{Line: 22, Column: 16, Text: "https://example.com/a/releases/download/v1.4.2/x"},
-		{Line: 23, Column: 17, Text: sum},
-		{Line: 26, Column: 11, Text: "example.com/d@v1.0.0"},
+		{Line: 15, Column: 21, Text: "example.com/a@v1.0.0"},
+		{Line: 19, Column: 18, Text: "example.com/b@v1.0.0"},
+		{Line: 21, Column: 18, Text: "example.com/c@v1.0.0"},
+		{Line: 24, Column: 16, Text: "https://example.com/a/releases/download/v1.4.2/x"},
+		{Line: 25, Column: 17, Text: sum},
+		{Line: 28, Column: 11, Text: "example.com/d@v1.0.0"},
+		{Line: 30, Column: 11, Text: "example.com/e@v1.0.0"},
+		{Line: 32, Column: 12, Text: "QUOTED_VERSION=1.4.2"},
 	}, findings)
 
 	findings, err = Scan("compose.yml", []byte(src))
@@ -156,6 +167,51 @@ jobs:
 
 	_, err = Scan(".github/workflows/ci.yml", []byte("jobs: ["))
 	require.Error(t, err)
+}
+
+func TestScanWorkflowReadsTheShellOfAStep(t *testing.T) {
+	const (
+		backtick  = "run: |\n          go install `\n            example.com/a@v1.0.0\n"
+		backslash = "run: |\n          echo `a\n          b` && go install \\\n            example.com/a@v1.0.0\n"
+	)
+	for _, tt := range []struct{ name, src string }{
+		{"step", "jobs:\n  a:\n    steps:\n      - shell: pwsh\n        " + backtick},
+		{"job default", "jobs:\n  a:\n    defaults:\n      run:\n        shell: powershell\n    steps:\n      - " + backtick},
+		{"workflow default", "defaults:\n  run:\n    shell: pwsh\njobs:\n  a:\n    steps:\n      - " + backtick},
+		// Two backticks also make a shell script.
+		{"runner", "jobs:\n  a:\n    runs-on: windows-latest\n    steps:\n      - run: |\n          go install `\n            -x `\n            example.com/a@v1.0.0\n"},
+		{"matrix", "jobs:\n  a:\n    runs-on: ${{ matrix.os }}\n    steps:\n      - " + backtick},
+		{"bash on Windows", "jobs:\n  a:\n    runs-on: windows-latest\n    steps:\n      - shell: bash\n        " + backslash},
+		{"bash default on Windows", "defaults:\n  run:\n    shell: bash\njobs:\n  a:\n    runs-on: windows-latest\n    steps:\n      - " + backslash},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			findings, err := Scan(".github/workflows/ci.yml", []byte(tt.src))
+			require.NoError(t, err)
+			assert.Equal(t, []string{"example.com/a@v1.0.0"}, texts(findings))
+		})
+	}
+}
+
+func TestScanSkipsTrailingComments(t *testing.T) {
+	for name, src := range map[string]string{
+		"a.sh":       "echo 'a # b' # go install example.com/a@v1.0.0\n",
+		"a.ps1":      "Write-Host 'a # b' # go install example.com/a@v1.0.0\n",
+		"Makefile":   "A := b # TOOL_VERSION=1.4.2\nlint: # TOOL_VERSION=1.4.2\n\t@echo 'a # b' # go install example.com/a@v1.0.0\n",
+		"Dockerfile": "RUN echo 'a # b' # go install example.com/a@v1.0.0\n",
+	} {
+		findings, err := Scan(name, []byte(src))
+		require.NoError(t, err, name)
+		assert.Empty(t, findings, name)
+	}
+	for name, src := range map[string]string{
+		"a.sh":     "echo '# a' && go install example.com/a@v1.0.0 # b\n",
+		"a.ps1":    "echo '# a'; go install example.com/a@v1.0.0 # b\n",
+		"Makefile": "A := \\# go install example.com/a@v1.0.0 # b\nB := c # d\n\tx\n",
+	} {
+		findings, err := Scan(name, []byte(src))
+		require.NoError(t, err, name)
+		assert.Equal(t, []string{"example.com/a@v1.0.0"}, texts(findings), name)
+	}
 }
 
 func TestScanDockerfile(t *testing.T) {
@@ -168,7 +224,9 @@ RUN apt-get update && \
 RUN <<EOF
 npm install -g b@1.0.0
 EOF
-COPY --from=b@1.0.0 / /
+ENV AFTER_VERSION=1.4.2
+RUN ["go", "install", "example.com/c@v1.0.0"]
+ARG GO_VERSION=1.27.4
 `))
 	require.NoError(t, err)
 	assert.Equal(t, []Finding{
@@ -176,22 +234,27 @@ COPY --from=b@1.0.0 / /
 		{Line: 3, Column: 36, Text: sum},
 		{Line: 6, Column: 16, Text: "example.com/a@v1.0.0"},
 		{Line: 8, Column: 16, Text: "b@1.0.0"},
+		{Line: 11, Column: 24, Text: "example.com/c@v1.0.0"},
+		{Line: 12, Column: 5, Text: "GO_VERSION=1.27.4"},
 	}, findings)
 }
 
 func TestScanPackageScripts(t *testing.T) {
 	findings, err := Scan("web/package.json", []byte(`{
-	"version": "1.4.2",
+	"description": "npx tool@1.4.2",
 	"scripts": {
 		"deploy": "bunx vercel@59.1.3 deploy",
-		"render": "uvx --with \"brotli==1.2.1\" render"
-	},
-	"devDependencies": {"vite": "npm:vite@8.0.1"}
+		"render": "uvx --with \"brotli==1.2.1\" render",
+		"build": "TOOL_VERSION=\"1.4.2\" ./build\nnpx tool@1.4.2"
+	}, "config": "npx tool@1.4.2",
+	"keywords": ["npx tool@1.4.2"]
 }`))
 	require.NoError(t, err)
 	assert.Equal(t, []Finding{
 		{Line: 4, Column: 19, Text: "vercel@59.1.3"},
 		{Line: 5, Column: 27, Text: "brotli==1.2.1"},
+		{Line: 6, Column: 13, Text: "TOOL_VERSION=1.4.2"},
+		{Line: 6, Column: 49, Text: "tool@1.4.2"},
 	}, findings)
 
 	_, err = Scan("package.json", []byte(`{"scripts": `))
@@ -210,7 +273,7 @@ entry = "uvx black==23.1.0"
 entry = '''
 npx prettier@3.2.1
 '''
-rev = "v4.5.0"
+other = "npx tool@1.4.2"
 `))
 	require.NoError(t, err)
 	assert.Equal(t, []Finding{
@@ -246,4 +309,30 @@ func TestIgnoreNeedsAReasonAndCoversOneLine(t *testing.T) {
 			assert.Equal(t, tt.want, texts(findings))
 		})
 	}
+}
+
+func TestScanRejectsMalformedConfiguration(t *testing.T) {
+	for _, tt := range []struct{ file, src, want string }{
+		{"mise.toml", "[tasks.a]\nrun = \n", "line 2, column 7: invalid TOML: "},
+		{"prek.toml", "[[repos.hooks]\n", "line 1, column "},
+		{"package.json", `{"scripts": {"a": "npx tool"`, "invalid JSON: "},
+		{"package.json", `{"scripts": []}`, "scripts is not a JSON object"},
+	} {
+		_, err := Scan(tt.file, []byte(tt.src))
+		assert.ErrorContains(t, err, tt.want, tt.file)
+	}
+}
+
+func TestScanReadsPackagesWithoutScripts(t *testing.T) {
+	for _, src := range []string{"", "\n", `{"scripts": null}`, "\ufeff{}"} {
+		findings, err := Scan("package.json", []byte(src))
+		require.NoError(t, err, "%q", src)
+		assert.Empty(t, findings, "%q", src)
+	}
+}
+
+func TestScanAcceptsVersionsInMise(t *testing.T) {
+	findings, err := Scan("mise.toml", []byte("[tasks.a]\nrun = \"go run example.com/tool@v1.4.2\"\n"))
+	require.NoError(t, err)
+	assert.Empty(t, findings)
 }

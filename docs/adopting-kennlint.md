@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting the shared Go lint policy (kennlint)"
 description: "Adopt the shared Go lint policy, workflow checks, Markdown frontmatter validation, and repeated runs of changed tests."
-generated: { by: claude-code/claude-opus-5-6, at: "2027-01-02T12:12:02Z" }
+generated: { by: claude-code/claude-opus-5-6, at: "2027-01-02T12:57:29Z" }
 ---
 
 # Adopting the shared Go lint policy (kennlint)
@@ -502,6 +502,10 @@ run = "scripts/lab.sh"
 
 `mise run lab` then puts the locked versions on PATH, and the script calls
 `minikube` by name.
+
+For an `ARG` in a Dockerfile, copy `mise.toml` and `mise.lock` into the image,
+run the task there, and delete the `ARG`. For an `env:` value in a workflow, run
+the task in the step that reads the value, and delete the value.
 
 Some lines hold a version on purpose, such as an old release in a compatibility
 test. Put a comment with a reason at the end of the line, or alone on the line

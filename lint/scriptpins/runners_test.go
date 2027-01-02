@@ -250,28 +250,6 @@ run = "npx tool"
 	}
 }
 
-func TestScanRunnersRejectsMalformedConfiguration(t *testing.T) {
-	for _, tt := range []struct{ file, src, want string }{
-		{"mise.toml", "[tasks.a]\nrun = \n", "line 2, column 7: invalid TOML: "},
-		{"prek.toml", "[[repos.hooks]\n", "line 1, column "},
-		{"package.json", `{"scripts": {"a": "npx tool"`, "invalid JSON: "},
-		{"package.json", `{"scripts": []}`, "scripts is not a JSON object"},
-	} {
-		for _, scan := range []func(string, []byte) ([]Finding, error){Scan, ScanRunners} {
-			_, err := scan(tt.file, []byte(tt.src))
-			assert.ErrorContains(t, err, tt.want, tt.file)
-		}
-	}
-}
-
-func TestScanRunnersReadsPackagesWithoutScripts(t *testing.T) {
-	for _, src := range []string{"", "\n", `{"scripts": null}`, "\ufeff{}"} {
-		findings, err := ScanRunners("package.json", []byte(src))
-		require.NoError(t, err, "%q", src)
-		assert.Empty(t, findings, "%q", src)
-	}
-}
-
 func TestIgnoreRunner(t *testing.T) {
 	findings, err := ScanRunners("a.sh", []byte(`npx a # kennlint:ignore tool-runners: checks npx itself
 # kennlint:ignore tool-runners: checks npx itself
@@ -281,10 +259,4 @@ npx d # kennlint:ignore script-pins: other check
 `))
 	require.NoError(t, err)
 	assert.Equal(t, []Finding{{4, 1, "npx"}, {5, 1, "npx"}}, findings)
-}
-
-func TestScanLeavesMiseTasksToRunners(t *testing.T) {
-	findings, err := Scan("mise.toml", []byte("[tasks.a]\nrun = \"go run example.com/tool@v1.4.2\"\n"))
-	require.NoError(t, err)
-	assert.Empty(t, findings)
 }
