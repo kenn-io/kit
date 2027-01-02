@@ -63,6 +63,7 @@ func TestTwoConsumersOverMCP(t *testing.T) {
 			assert.Equal(t, expectedEntries, metadata(t, listed).Skills)
 			read, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: map[string]string{"name": "workflow"}})
 			require.NoError(t, err)
+			require.Len(t, read.Content, 1)
 			assert.Equal(t, config.Guides[0].Markdown, read.Content[0].(*mcp.TextContent).Text)
 			assert.Nil(t, read.StructuredContent)
 			missing, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: json.RawMessage(`{"name":"missing"}`)})

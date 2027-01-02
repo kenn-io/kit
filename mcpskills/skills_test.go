@@ -52,6 +52,7 @@ func TestCatalog(t *testing.T) {
 		assert.Equal(t, "- workflow: Workflow. Start here\n- search: Search. Find things\n", result.Content[0].(*mcp.TextContent).Text)
 	}
 	result := call(t, catalog, `{"na\u006de":"work\u0066low"}`)
+	require.Len(t, result.Content, 1)
 	assert.Equal(t, config.Guides[0].Markdown, result.Content[0].(*mcp.TextContent).Text)
 	assert.Nil(t, result.StructuredContent)
 	assert.False(t, result.IsError)
@@ -155,6 +156,7 @@ func TestSnapshot(t *testing.T) {
 	assert.Equal(t, originalJSON, retainedJSON)
 	assert.Equal(t, originalJSON, freshJSON)
 	fresh := call(t, catalog, `{"name":"workflow"}`)
+	require.Len(t, fresh.Content, 1)
 	assert.Equal(t, fixture().Guides[0].Markdown, fresh.Content[0].(*mcp.TextContent).Text)
 	assert.Nil(t, fresh.StructuredContent)
 	assert.Equal(t, fixture().Guides[0].Entry, metadata(t, call(t, catalog, `{}`)).Skills[0])

@@ -33,7 +33,11 @@ order; listing returns both text content and a structured `Output` object with
 a `skills` array. Call `example_skills {"name":"workflow"}` to retrieve exact
 Markdown as text content with no `structuredContent`, so clients that show
 `structuredContent` in place of `content` still show the guide body. Because
-guide reads return plain text, the tool omits `outputSchema`.
+guide reads return plain text, `Tool()` leaves `OutputSchema` nil.
+
+When upgrading from an earlier release, update any tool wrapper that requires
+`Tool().OutputSchema` to be a non-nil JSON object schema, and any caller or
+test that expects `StructuredContent` on named guide reads.
 
 `ToolName` must match `^[a-zA-Z0-9_-]{1,64}$`. Some clients prefix the name
 and apply the same 64-character limit to the result: Antigravity calls
