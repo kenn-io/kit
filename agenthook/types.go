@@ -226,10 +226,11 @@ type PreToolUseOutput struct {
 	PermissionDecisionReason string
 	// UpdatedInput rewrites the tool's arguments before execution.
 	// Claude Code replaces the whole input object, whereas Antigravity CLI
-	// (overwrite) and Hermes Agent (modify) shallow-merge UpdatedInput into the
-	// original arguments, leaving omitted keys intact. For Antigravity CLI's
-	// Bash (run_command) tool, Handle copies CommandLine to command on input
-	// and translates command back to CommandLine in overwrite.
+	// (overwrite), Gemini CLI (tool_input), and Hermes Agent (modify)
+	// shallow-merge UpdatedInput into the original arguments, leaving omitted
+	// keys intact. For Antigravity CLI's Bash (run_command) tool, Handle copies
+	// CommandLine to command on input and translates command back to
+	// CommandLine in overwrite.
 	UpdatedInput      json.RawMessage
 	AdditionalContext string
 }

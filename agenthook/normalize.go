@@ -92,7 +92,7 @@ func normalize(agent Agent, input io.Reader) ([]byte, error) {
 		return nil, fmt.Errorf("normalize %s hook payload: %w", spec.profile.DisplayName, err)
 	}
 	if err := normalizePayloadString(payload, "tool_name", func(value string) string {
-		if value == spec.shellToolName || (agent == AgentCopilot && value == "bash") {
+		if value == spec.shellToolName || (agent == AgentCopilot && isCopilotShellTool(value)) {
 			return ToolBash
 		}
 		return value
@@ -225,9 +225,9 @@ func promoteAgyBashCommand(payload map[string]json.RawMessage) error {
 		if !hasCmdLine {
 			return nil
 		}
-		if _, hasCmd := args["command"]; hasCmd {
-			return nil
-		}
+		// Always mirror CommandLine into command so a model-supplied command
+		// argument cannot hide the command Antigravity actually executes.
+		// Original arguments stay intact in CommonInput.Raw under toolCall.
 		args["command"] = cmdLine
 		encoded, err := json.Marshal(args)
 		if err != nil {

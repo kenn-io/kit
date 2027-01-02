@@ -28,3 +28,9 @@ func copilotProfile() profileSpec {
 	spec.sessionEndReasonRequirement = inputRequired
 	return spec
 }
+
+// Copilot PermissionRequest reports shell tools as lowercase "bash" or
+// "powershell": https://docs.github.com/en/copilot/reference/hooks-reference
+func isCopilotShellTool(name string) bool {
+	return name == "bash" || name == "powershell"
+}

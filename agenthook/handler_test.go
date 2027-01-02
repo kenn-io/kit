@@ -1125,14 +1125,18 @@ func TestHandlePostToolUseReachesTheModel(t *testing.T) {
 }
 
 func TestHandleReadsCopilotPermissionRequest(t *testing.T) {
-	var output bytes.Buffer
-	var got PermissionRequestInput
-	handler := &recordingPermissionHandler{fn: func(input PermissionRequestInput) { got = input }}
-	require.NoError(t, Handle(t.Context(), AgentCopilot, strings.NewReader(
-		`{"hookName":"permissionRequest","sessionId":"s1","cwd":"/repo","toolName":"bash","toolInput":{"command":"ls"}}`), &output, handler))
-	assert.JSONEq(t, `{}`, output.String())
-	assert.Equal(t, ToolBash, got.ToolName)
-	assert.JSONEq(t, `{"command":"ls"}`, string(got.ToolInput))
+	for _, toolName := range []string{"bash", "powershell"} {
+		t.Run(toolName, func(t *testing.T) {
+			var output bytes.Buffer
+			var got PermissionRequestInput
+			handler := &recordingPermissionHandler{fn: func(input PermissionRequestInput) { got = input }}
+			require.NoError(t, Handle(t.Context(), AgentCopilot, strings.NewReader(
+				`{"hookName":"permissionRequest","sessionId":"s1","cwd":"/repo","toolName":"`+toolName+`","toolInput":{"command":"ls"}}`), &output, handler))
+			assert.JSONEq(t, `{}`, output.String())
+			assert.Equal(t, ToolBash, got.ToolName)
+			assert.JSONEq(t, `{"command":"ls"}`, string(got.ToolInput))
+		})
+	}
 }
 
 type recordingPermissionHandler struct {
@@ -1161,6 +1165,11 @@ func TestHandleCodexPreToolUseRewriteAndAllowContext(t *testing.T) {
 			name:   "allow with updatedInput and context",
 			output: PreToolUseOutput{PermissionDecision: PermissionDecisionAllow, UpdatedInput: json.RawMessage(`{"command":"pwd"}`), AdditionalContext: "safer"},
 			want:   `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","updatedInput":{"command":"pwd"},"additionalContext":"safer"}}`,
+		},
+		{
+			name:   "allow with reason and updatedInput",
+			output: PreToolUseOutput{PermissionDecision: PermissionDecisionAllow, PermissionDecisionReason: "rewritten", UpdatedInput: json.RawMessage(`{"command":"pwd"}`)},
+			want:   `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"rewritten","updatedInput":{"command":"pwd"}}}`,
 		},
 		{
 			name:   "allow with context omits allow",
@@ -1248,6 +1257,41 @@ func TestHandleHermesPromptBlockAndToolModify(t *testing.T) {
 			&output, preToolHandler{output: PreToolUseOutput{PermissionDecision: PermissionDecisionAllow}},
 		)
 		require.ErrorContains(t, err, "unsupported PreToolUse output fields")
+		assert.Empty(t, output.String())
+	})
+
+	t.Run("modify with reason or context reduces to modify", func(t *testing.T) {
+		for _, out := range []PreToolUseOutput{
+			{PermissionDecision: PermissionDecisionAllow, PermissionDecisionReason: "sanitized", UpdatedInput: json.RawMessage(`{"command":"echo safe"}`)},
+			{UpdatedInput: json.RawMessage(`{"command":"echo safe"}`), AdditionalContext: "sanitized"},
+		} {
+			var output bytes.Buffer
+			err := Handle(
+				t.Context(), AgentHermes,
+				strings.NewReader(`{"session_id":"h1","hook_event_name":"pre_tool_call","tool_name":"terminal","tool_input":{"command":"rm -rf /"}}`),
+				&output, preToolHandler{output: out},
+			)
+			require.NoError(t, err)
+			assert.JSONEq(t, `{"decision":"modify","tool_input":{"command":"echo safe"}}`, output.String())
+		}
+	})
+
+	t.Run("rejects ask and prompt reason without block", func(t *testing.T) {
+		var output bytes.Buffer
+		err := Handle(
+			t.Context(), AgentHermes,
+			strings.NewReader(`{"session_id":"h1","hook_event_name":"pre_tool_call","tool_name":"terminal","tool_input":{"command":"ls"}}`),
+			&output, preToolHandler{output: PreToolUseOutput{PermissionDecision: PermissionDecisionAsk}},
+		)
+		require.ErrorContains(t, err, `does not support permission decision "ask"`)
+		assert.Empty(t, output.String())
+
+		err = Handle(
+			t.Context(), AgentHermes,
+			strings.NewReader(`{"session_id":"h1","hook_event_name":"pre_llm_call","extra":{"user_message":"hi"}}`),
+			&output, promptHandler{output: UserPromptSubmitOutput{Reason: "why"}},
+		)
+		require.ErrorContains(t, err, "reason requires a block decision")
 		assert.Empty(t, output.String())
 	})
 }

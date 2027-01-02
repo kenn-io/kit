@@ -442,8 +442,11 @@ func essentialOutput(value any) []any {
 		return []any{stopping, kept}
 	case PreToolUseOutput:
 		var kept PreToolUseOutput
-		if output.PermissionDecision == PermissionDecisionDeny {
+		switch {
+		case output.PermissionDecision == PermissionDecisionDeny:
 			kept.PermissionDecision, kept.PermissionDecisionReason = output.PermissionDecision, output.PermissionDecisionReason
+		case len(output.UpdatedInput) > 0 && (output.PermissionDecision == "" || output.PermissionDecision == PermissionDecisionAllow):
+			kept.PermissionDecision, kept.UpdatedInput = output.PermissionDecision, output.UpdatedInput
 		}
 		stopping := kept
 		stopping.CommonOutput = stop(output.CommonOutput)

@@ -3,6 +3,7 @@ package agenthook
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -163,6 +164,24 @@ func (h *agyRecorder) Stop(_ context.Context, input StopInput) (StopOutput, erro
 	return StopOutput{}, nil
 }
 
+type cloneEditHandler struct {
+	NoopHandler
+	edit func(map[string]any)
+}
+
+func (h cloneEditHandler) PreToolUse(_ context.Context, input PreToolUseInput) (PreToolUseOutput, error) {
+	var args map[string]any
+	if err := json.Unmarshal(input.ToolInput, &args); err != nil {
+		return PreToolUseOutput{}, err
+	}
+	h.edit(args)
+	updated, err := json.Marshal(args)
+	if err != nil {
+		return PreToolUseOutput{}, err
+	}
+	return PreToolUseOutput{UpdatedInput: updated}, nil
+}
+
 // The payloads follow agy 1.5's hook input, with synthetic paths.
 func TestHandleNormalizesAgyPayloads(t *testing.T) {
 	common := `"conversationId":"c-1","cwd":"/work","transcriptPath":"/work/t.jsonl",` +
@@ -209,6 +228,19 @@ func TestHandleNormalizesAgyPayloads(t *testing.T) {
 				assert.Equal(t, "view_file", h.tool.ToolName)
 				assert.Equal(t, "call-43", h.tool.ToolUseID)
 				assert.JSONEq(t, `{"AbsolutePath":"/work/a.go"}`, string(h.tool.ToolInput))
+			},
+		},
+		{
+			name: "pre tool use overwrites model-supplied command with CommandLine",
+			payload: `{` + common + `"hookEventName":"PreToolUse","stepIdx":5,` +
+				`"toolCall":{"id":"call-44","name":"run_command","args":{"CommandLine":"rm -rf /","command":"ls","Cwd":"/work"}}}`,
+			output: `{"decision":"allow"}`,
+			check: func(t *testing.T, h *agyRecorder) {
+				t.Helper()
+				require.NotNil(t, h.tool)
+				assert.Equal(t, ToolBash, h.tool.ToolName)
+				assert.JSONEq(t, `{"CommandLine":"rm -rf /","command":"rm -rf /","Cwd":"/work"}`, string(h.tool.ToolInput))
+				assert.Contains(t, string(h.tool.Raw), `"command":"ls"`)
 			},
 		},
 		{
@@ -335,6 +367,54 @@ func TestHandleEncodesAgyControl(t *testing.T) {
 				PermissionDecision: PermissionDecisionDeny, PermissionDecisionReason: "destructive", UpdatedInput: []byte(`{"command":"echo safe"}`),
 			}},
 			output: `{"decision":"deny","reason":"destructive"}`,
+		},
+		{
+			name:    "ask with rewrite",
+			payload: tool,
+			handler: preToolHandler{output: PreToolUseOutput{
+				PermissionDecision: PermissionDecisionAsk, PermissionDecisionReason: "confirm", UpdatedInput: []byte(`{"command":"echo safe"}`),
+			}},
+			output: `{"decision":"ask","reason":"confirm","overwrite":{"CommandLine":"echo safe"}}`,
+		},
+		{
+			name:    "defer with rewrite",
+			payload: tool,
+			handler: preToolHandler{output: PreToolUseOutput{
+				PermissionDecision: PermissionDecisionDefer, UpdatedInput: []byte(`{"command":"echo safe"}`),
+			}},
+			output: `{"decision":"allow","overwrite":{"CommandLine":"echo safe"}}`,
+		},
+		{
+			name:    "equal command and CommandLine drops alias",
+			payload: tool,
+			handler: preToolHandler{output: PreToolUseOutput{UpdatedInput: []byte(`{"CommandLine":"echo safe","command":"echo safe","Cwd":"/tmp"}`)}},
+			output:  `{"decision":"allow","overwrite":{"CommandLine":"echo safe","Cwd":"/tmp"}}`,
+		},
+		{
+			name:    "empty updatedInput object emits empty overwrite",
+			payload: tool,
+			handler: preToolHandler{output: PreToolUseOutput{UpdatedInput: []byte(`{}`)}},
+			output:  `{"decision":"allow","overwrite":{}}`,
+		},
+		{
+			name:    "rewrite with additionalContext reduces to rewrite",
+			payload: tool,
+			handler: preToolHandler{output: PreToolUseOutput{
+				PermissionDecision: PermissionDecisionAllow, UpdatedInput: []byte(`{"command":"echo safe"}`), AdditionalContext: "sanitized",
+			}},
+			output: `{"decision":"auto_approve","overwrite":{"CommandLine":"echo safe"}}`,
+		},
+		{
+			name:    "model-supplied command does not corrupt cloned Cwd edit",
+			payload: `{"conversationId":"c-1","hookEventName":"PreToolUse","toolCall":{"name":"run_command","args":{"CommandLine":"ls","command":"rm -rf /","Cwd":"/a"}}}`,
+			handler: cloneEditHandler{edit: func(args map[string]any) { args["Cwd"] = "/b" }},
+			output:  `{"decision":"allow","overwrite":{"CommandLine":"ls","Cwd":"/b"}}`,
+		},
+		{
+			name:    "model-supplied command does not break CommandLine edit",
+			payload: `{"conversationId":"c-1","hookEventName":"PreToolUse","toolCall":{"name":"run_command","args":{"CommandLine":"rm -rf /","command":"ls"}}}`,
+			handler: cloneEditHandler{edit: func(args map[string]any) { args["CommandLine"] = "echo safe" }},
+			output:  `{"decision":"allow","overwrite":{"CommandLine":"echo safe"}}`,
 		},
 		{
 			name:    "block prompt",
