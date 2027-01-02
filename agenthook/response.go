@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 )
 
@@ -47,7 +48,20 @@ func encodeClaudeResponse(spec profileSpec, event Event, value any) (map[string]
 			return nil, err
 		}
 		addCommonOutput(response, output.CommonOutput)
-		addSpecific = addValue(specific, "permissionDecision", output.PermissionDecision) || addSpecific
+		decision := output.PermissionDecision
+		if spec.profile.Agent == AgentCodex {
+			// Codex requires permissionDecision:"allow" whenever updatedInput
+			// is present, and rejects permissionDecision:"allow" without
+			// updatedInput (discarding additionalContext too):
+			// https://github.com/openai/codex/blob/main/codex-rs/hooks/src/engine/output_parser.rs
+			switch {
+			case len(output.UpdatedInput) > 0 && decision == "":
+				decision = PermissionDecisionAllow
+			case len(output.UpdatedInput) == 0 && decision == PermissionDecisionAllow:
+				decision = ""
+			}
+		}
+		addSpecific = addValue(specific, "permissionDecision", decision) || addSpecific
 		addSpecific = addValue(specific, "permissionDecisionReason", output.PermissionDecisionReason) || addSpecific
 		addSpecific = addRaw(specific, "updatedInput", output.UpdatedInput) || addSpecific
 		addSpecific = addValue(specific, "additionalContext", output.AdditionalContext) || addSpecific
@@ -163,14 +177,18 @@ func validateClaudeStylePreToolUse(spec profileSpec, output PreToolUseOutput) er
 		return fmt.Errorf("%s PreToolUse output does not support permissionDecision %q", spec.profile.DisplayName, output.PermissionDecision)
 	}
 	if spec.profile.Agent == AgentCodex {
-		// Codex parses but does not enforce ask, defer, updatedInput, or
-		// continue=false on PreToolUse:
-		// https://developers.openai.com/codex/config-advanced#hooks
+		// Codex enforces deny and allow+updatedInput on PreToolUse, but rejects
+		// ask, defer, continue=false, updatedInput with deny, and
+		// permissionDecisionReason without an emitted permissionDecision:
+		// https://github.com/openai/codex/blob/main/codex-rs/hooks/src/engine/output_parser.rs
 		if output.PermissionDecision == PermissionDecisionAsk {
 			return fmt.Errorf("%s PreToolUse output does not support permissionDecision %q", spec.profile.DisplayName, output.PermissionDecision)
 		}
-		if len(output.UpdatedInput) > 0 {
-			return fmt.Errorf("%s PreToolUse output does not support updatedInput", spec.profile.DisplayName)
+		if len(output.UpdatedInput) > 0 && output.PermissionDecision == PermissionDecisionDeny {
+			return fmt.Errorf("%s PreToolUse output does not support updatedInput with permissionDecision %q", spec.profile.DisplayName, output.PermissionDecision)
+		}
+		if output.PermissionDecisionReason != "" && output.PermissionDecision != PermissionDecisionDeny && len(output.UpdatedInput) == 0 {
+			return fmt.Errorf("%s PreToolUse output requires deny or updatedInput when permissionDecisionReason is set", spec.profile.DisplayName)
 		}
 		if output.Continue != nil && !*output.Continue {
 			return fmt.Errorf("%s PreToolUse output does not support continue=false", spec.profile.DisplayName)
@@ -506,6 +524,8 @@ func addGeminiCommonOutput(response map[string]any, output CommonOutput) error {
 	return nil
 }
 
+// encodeHermesResponse follows Hermes Agent's shell hook wire format:
+// https://github.com/NousResearch/hermes-agent/blob/main/agent/shell_hooks/wire.py
 func encodeHermesResponse(event Event, value any) (map[string]any, error) {
 	response := map[string]any{}
 	if isZeroOutput(value) {
@@ -516,21 +536,47 @@ func encodeHermesResponse(event Event, value any) (map[string]any, error) {
 		if err := requireEmptyCommon(output.CommonOutput); err != nil {
 			return nil, err
 		}
-		if output.Decision != "" || output.Reason != "" || output.SessionTitle != "" ||
-			output.SuppressOriginalPrompt {
+		if output.SessionTitle != "" || output.SuppressOriginalPrompt {
 			return nil, errors.New("unsupported UserPromptSubmit output fields")
 		}
-		addValue(response, "context", output.AdditionalContext)
+		switch output.Decision {
+		case DecisionBlock:
+			if output.AdditionalContext != "" {
+				return nil, errors.New("unsupported UserPromptSubmit output fields")
+			}
+			response["decision"] = DecisionBlock
+			response["reason"] = output.Reason
+		case "":
+			if output.Reason != "" {
+				return nil, errors.New("UserPromptSubmit reason requires a block decision")
+			}
+			addValue(response, "context", output.AdditionalContext)
+		default:
+			return nil, fmt.Errorf("Hermes UserPromptSubmit output does not support decision %q", output.Decision)
+		}
 	case PreToolUseOutput:
 		if err := requireEmptyCommon(output.CommonOutput); err != nil {
 			return nil, err
 		}
-		if output.PermissionDecision != PermissionDecisionDeny ||
-			len(output.UpdatedInput) > 0 || output.AdditionalContext != "" {
+		if output.AdditionalContext != "" {
 			return nil, errors.New("unsupported PreToolUse output fields")
 		}
-		response["decision"] = DecisionBlock
-		response["reason"] = output.PermissionDecisionReason
+		switch output.PermissionDecision {
+		case PermissionDecisionDeny:
+			if len(output.UpdatedInput) > 0 {
+				return nil, errors.New("unsupported PreToolUse output fields")
+			}
+			response["decision"] = DecisionBlock
+			response["reason"] = output.PermissionDecisionReason
+		case "", PermissionDecisionAllow:
+			if len(output.UpdatedInput) == 0 || output.PermissionDecisionReason != "" {
+				return nil, errors.New("unsupported PreToolUse output fields")
+			}
+			response["decision"] = "modify"
+			response["tool_input"] = output.UpdatedInput
+		default:
+			return nil, fmt.Errorf("Hermes PreToolUse output does not support permission decision %q", output.PermissionDecision)
+		}
 	case StopOutput:
 		if err := requireEmptyCommon(output.CommonOutput); err != nil {
 			return nil, err
@@ -644,7 +690,7 @@ func requireEmptyCommon(output CommonOutput) error {
 // encodeAgyResponse follows agy's hook output schemas. PreToolUse and Stop
 // require a decision, and PreInvocation ends a turn with terminationBehavior:
 // https://antigravity.google/docs/hooks/
-func encodeAgyResponse(event Event, value any) (map[string]any, error) {
+func encodeAgyResponse(event Event, tool string, toolInput json.RawMessage, value any) (map[string]any, error) {
 	response := map[string]any{}
 	switch output := value.(type) {
 	case SessionStartOutput:
@@ -689,8 +735,11 @@ func encodeAgyResponse(event Event, value any) (map[string]any, error) {
 		if err := requireEmptyCommon(output.CommonOutput); err != nil {
 			return nil, err
 		}
-		if len(output.UpdatedInput) > 0 || output.AdditionalContext != "" {
+		if output.AdditionalContext != "" {
 			return nil, errors.New("unsupported PreToolUse output fields")
+		}
+		if len(output.UpdatedInput) > 0 && output.PermissionDecision == PermissionDecisionDeny {
+			return nil, errors.New("agy PreToolUse does not support updatedInput with permissionDecision \"deny\"")
 		}
 		// agy's "allow" defers to its normal permission flow, and
 		// "auto_approve" skips it.
@@ -707,6 +756,13 @@ func encodeAgyResponse(event Event, value any) (map[string]any, error) {
 			)
 		}
 		addValue(response, "reason", output.PermissionDecisionReason)
+		if len(output.UpdatedInput) > 0 {
+			overwrite, err := agyOverwriteInput(tool, toolInput, output.UpdatedInput)
+			if err != nil {
+				return nil, err
+			}
+			response["overwrite"] = overwrite
+		}
 	case StopOutput:
 		if err := requireEmptyCommon(output.CommonOutput); err != nil {
 			return nil, err
@@ -731,6 +787,58 @@ func encodeAgyResponse(event Event, value any) (map[string]any, error) {
 		return nil, fmt.Errorf("agy does not support %s output", event)
 	}
 	return response, nil
+}
+
+func agyOverwriteInput(tool string, origInput, updatedInput json.RawMessage) (json.RawMessage, error) {
+	if tool != ToolBash {
+		return updatedInput, nil
+	}
+	var args map[string]json.RawMessage
+	if err := json.Unmarshal(updatedInput, &args); err != nil {
+		return nil, err
+	}
+	cmdRaw, hasCmd := args["command"]
+	if !hasCmd {
+		return updatedInput, nil
+	}
+	cmdLineRaw, hasCmdLine := args["CommandLine"]
+	if !hasCmdLine {
+		args["CommandLine"] = cmdRaw
+		delete(args, "command")
+		return json.Marshal(args)
+	}
+	if jsonValuesEqual(cmdRaw, cmdLineRaw) {
+		delete(args, "command")
+		return json.Marshal(args)
+	}
+	var orig map[string]json.RawMessage
+	if len(origInput) > 0 && json.Unmarshal(origInput, &orig) == nil {
+		if origCmdLine, ok := orig["CommandLine"]; ok {
+			switch {
+			case jsonValuesEqual(cmdLineRaw, origCmdLine):
+				// Caller cloned normalized ToolInput and edited "command".
+				args["CommandLine"] = cmdRaw
+				delete(args, "command")
+				return json.Marshal(args)
+			case jsonValuesEqual(cmdRaw, origCmdLine):
+				// Caller cloned normalized ToolInput and edited "CommandLine".
+				delete(args, "command")
+				return json.Marshal(args)
+			}
+		}
+	}
+	return nil, errors.New("agy PreToolUse updatedInput sets conflicting command and CommandLine values")
+}
+
+func jsonValuesEqual(a, b json.RawMessage) bool {
+	var va, vb any
+	if err := json.Unmarshal(a, &va); err != nil {
+		return false
+	}
+	if err := json.Unmarshal(b, &vb); err != nil {
+		return false
+	}
+	return reflect.DeepEqual(va, vb)
 }
 
 // OMP's extension result shapes: https://github.com/can1357/oh-my-pi/blob/v19.2.1/packages/coding-agent/src/extensibility/shared-events.ts#L345-L411
